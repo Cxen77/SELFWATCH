@@ -54,8 +54,20 @@ class OverlapMemory:
         self.rig, self.policy = rig, policy
         self.use_uncertainty, self.revise = use_uncertainty, revise
         self.last = -math.inf
-        self.seen, self.ordinal, self.proposals, self.links = {}, {}, {}, {}
+        self.seen, self.ordinal, self.proposals, self.links, self.features = {}, {}, {}, {}, {}
         self.next_id = 0
+
+    @staticmethod
+    def _blend(previous, current):
+        if current is None:
+            return previous
+        if previous is None:
+            return current
+        if float(previous @ current) < 0.4:
+            return previous
+        merged = 0.75 * previous + 0.25 * current
+        norm = float(np.linalg.norm(merged))
+        return merged / norm if norm > 1e-8 else previous
 
     def _distance(self, left, right):
         if not self.rig.shares_coverage(left.floor, right.floor, self.policy.pair_tolerance_s):
@@ -78,7 +90,12 @@ class OverlapMemory:
                 # embedding is missing. A missing crop cannot rule someone out.
                 lower, upper = bounds
                 pair = tuple(sorted((a.key, b.key)))
-                cosine = None if a.feature is None or b.feature is None else float(a.feature @ b.feature)
+                if a.feature is None or b.feature is None:
+                    cosine = None
+                else:
+                    fa = self._blend(self.features.get(a.key), a.feature)
+                    fb = self._blend(self.features.get(b.key), b.feature)
+                    cosine = float(fa @ fb)
                 # A crop with a low measured cosine is a weaker rival.
                 # A missing cosine keeps its best-case cost.
                 penalty = self.policy.appearance_weight_m * (1. - cosine) if cosine is not None else 0.
@@ -133,11 +150,14 @@ class OverlapMemory:
                 expired.add(key)
                 del self.seen[key]
                 del self.ordinal[key]
-        for key in current:
+                self.features.pop(key, None)
+        for key, obs in current.items():
             if key not in self.ordinal:
                 self.next_id += 1
                 self.ordinal[key] = self.next_id
             self.seen[key] = timestamp
+            if obs.feature is not None:
+                self.features[key] = self._blend(self.features.get(key), obs.feature)
 
         alternatives, supported = self._matches(by_view)
         events = []

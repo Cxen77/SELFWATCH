@@ -56,6 +56,19 @@ class ContinuityTests(unittest.TestCase):
         together = tracker.update(1., [a, b])
         self.assertNotEqual(together[a.key], together[b.key])
 
+    def test_transit_ema_prototype_and_same_camera_reentry(self):
+        tracker = TransitMemory([("a", "a")], TransitPolicy(cosine=.75, confirmations=1, quiet_s=.2, max_transit_s=2.))
+        first = sight("a", 1, feature=(1., 0.))
+        ids0 = tracker.update(0., [first])
+        # Second frame slightly rotated; EMA keeps stable direction
+        second = sight("a", 1, feature=(.95, .31225))
+        tracker.update(.2, [second])
+        # Disappear at 0.4, re-enter as new local track 2 at 0.8
+        tracker.update(.4, [])
+        reentered = sight("a", 2, feature=(.98, .199))
+        ids1 = tracker.update(.8, [reentered])
+        self.assertEqual(ids1[reentered.key], ids0[first.key])
+
 
 if __name__ == "__main__":
     unittest.main()

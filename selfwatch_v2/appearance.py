@@ -9,14 +9,25 @@ from .tracking import iou
 
 
 class AppearanceEncoder:
-    def __init__(self, weights, device="cuda:0", refresh_s=.5, batch_buckets=False):
-        self.extractor = EmbeddingExtractor(weights, device=device, half=True,
-            strict_weights=True, input_size=(256,128), max_batch=16)
-        self.provenance = dict(checkpoint=str(Path(weights).resolve()),
-            sha256=sha256(Path(weights).read_bytes()).hexdigest(), input_height_width=[256,128],
-            load_report=self.extractor.load_report, device=device, dim=512,
-            reused_component="reid.embedding_extractor.EmbeddingExtractor",
-            batch_buckets=[1,2,4,8,16] if batch_buckets else None)
+    def __init__(self, weights, device="cuda:0", refresh_s=.5, batch_buckets=False, backbone="osnet"):
+        if backbone == "osnet":
+            self.extractor = EmbeddingExtractor(weights, device=device, half=True,
+                strict_weights=True, input_size=(256,128), max_batch=16)
+            self.input_hw = (256, 128)
+            self.provenance = dict(checkpoint=str(Path(weights).resolve()),
+                sha256=sha256(Path(weights).read_bytes()).hexdigest(), input_height_width=[256,128],
+                load_report=self.extractor.load_report, device=device, dim=512,
+                reused_component="reid.embedding_extractor.EmbeddingExtractor",
+                batch_buckets=[1,2,4,8,16] if batch_buckets else None)
+        elif backbone == "solider_swin_s":
+            from .solider import SoliderExtractor
+            self.extractor = SoliderExtractor(weights, device=device, half=True, flip=True, max_batch=16)
+            self.input_hw = (384, 128)
+            self.provenance = dict(self.extractor.provenance,
+                batch_buckets=[1,2,4,8,16] if batch_buckets else None)
+        else:
+            raise ValueError(f"Unsupported ReID backbone: {backbone}")
+        self.backbone = backbone
         self.batch_buckets=batch_buckets
         self.refresh_s = refresh_s
         self.states, self.attention = {}, {}
@@ -64,7 +75,8 @@ class AppearanceEncoder:
             if reason:
                 diagnostics.append(dict(instance_index=index, reason=reason, tier=tier))
                 continue
-            crops.append(cv2.resize(image[y1:y2,x1:x2],(128,256)))
+            h, w = getattr(self, "input_hw", (256, 128))
+            crops.append(cv2.resize(image[y1:y2,x1:x2], (w, h)))
             indices.append((index,key))
             diagnostics.append(dict(instance_index=index, reason="fresh_embedding", tier=tier))
         started = time.perf_counter()

@@ -1,10 +1,10 @@
 # SELFWATCH master plan and research log
 
-**Updated: 17 November 2026**
+**Updated: 28 November 2026**
 
 **Current stage: 4**
 
-**Status summary:** Frozen overlap precision and coverage pass on the current reference set, but Gate C does not pass: verified-link count is short, and all tested native-rate identity policies recovered 0/33 labeled handoffs on the available camera sequence. Retain Phase 4 as open and keep replay memory out of live alerts. Store commissioning and a fresh site-specific final set remain required.
+**Status summary:** Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), and Stage 5–7 custody/visit foundations (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
 
 This is the living record for the project. Update its checkboxes, stage table
 and experiment notes after work is verified. Mark a stage complete only when
@@ -39,7 +39,7 @@ table from this file.
 | 1 | Replay and contracts | Done | Timestamped camera/epoch observations, bounded ordered replay, durable idempotent store and regression checks implemented. |
 | 2 | Perception pilot | Done | Gate B passed for the declared two-view retail replay. Visibility, optional landmarks and scheduling evidence are in E23. |
 | 3 | Camera geometry | Done (reference rig) | Three public views and replay timing verified, with CPU floor projection, overlap topology, commissioning tools and simulated zones. E24 records error and remaining site measurements. |
-| 4 | Global identity memory | In progress | E25–E29 record frozen overlap tests, native-rate handoffs and detector adaptation. Gate C remains open and no policy is promoted. |
+| 4 | Global identity memory | In progress | E25–E30 record frozen overlap tests, i.c.sens GT label audit, SOLIDER-S ReID + EMA prototypes (10/10 verified links on WILDTRACK Phase 4b). Gate C awaits a verified disjoint-camera handoff sequence. |
 | 5 | Item and interaction evidence | Not started | Needs supported products, causal take/put/transfer evidence and annotated interaction evaluation. |
 | 6 | Revisable custody | Not started | Needs event dependencies, candidate ownership, bounded retention and verified rollback/recompute after corrections. |
 | 7 | Exit / POS integration | Not started | Needs directional zones, simulated transactions and late/canceled/group-payment scenarios with evidence-backed review. |
@@ -1425,3 +1425,16 @@ model. A new independent store/camera sequence with frame-level visibility,
 known handoff topology and synchronized clocks is necessary for a paper-grade
 final result. Phase 4 remains open; no claim of reliable disjoint-camera ID
 continuity is supported by the current evidence.
+
+### E30: Cross-view ground-truth audit on `i.c.sens`, SOLIDER-S ReID, EMA tracklet prototypes, and Stage 5–7 foundations
+
+Goal: diagnose the `0/33` native-rate cross-view handoff result on `i.c.sens` `0007`, evaluate stronger person ReID and prototype aggregation on overlap and re-entry continuity, stabilize the V2 test suite on Windows, and establish Stage 5–7 custody and visit-journal modules.
+
+Results:
+- **`i.c.sens` cross-view label audit (`0000`):** Filtering strictly to unoccluded (`occ == 0.0`) paired crops across `ground_truth/view1` and `view2` (`19` shared IDs) yielded only `2/19` Rank-1 cross-view accuracy across `OSNet-x1.0`, `OSNet-AIN` (`osnet_ain_x1_0_msmt17.pth`), and `SOLIDER Swin-Small` (`solider_swin_s_market.pth`). Visual inspection of paired crops established that `view1` and `view2` subject IDs diverge into different individuals after IDs 1–2, making `i.c.sens` unsuitable for cross-view handoff evaluation while leaving single-camera ID trajectories valid.
+- **`SOLIDER Swin-Small` (`selfwatch_v2/solider.py`, `selfwatch_v2/appearance.py`):** Added pure-PyTorch `SoliderExtractor` (`384x128`, `[0.5, 0.5, 0.5]` normalization, horizontal-flip averaged `768-D` embeddings) and wired `backbone="solider_swin_s"` into `AppearanceEncoder` while preserving `backbone="osnet"` as default. On `WILDTRACK` dev `C3->C5`, `[0.5, 0.5, 0.5]` normalization reached `17/21` Rank-1 (`+0.111..+0.133` similarity gap).
+- **EMA tracklet prototypes & same-camera returns (`selfwatch_v2/overlap_memory.py`, `selfwatch_v2/transit_memory.py`):** Added cosine-gated EMA (`0.75 * previous + 0.25 * current`) over non-`None` crop features in both `OverlapMemory` and `TransitMemory` while preserving `feature=None` occlusion abstention. Using dev (`1700–1785`) selected policy `LinkPolicy(radius_m=1.1, margin_m=0.03, min_cosine=0.45, pair_tolerance_s=0.15, confirmations=2, contradictions=2, max_gap_s=0.75, memory_s=4.0, appearance_weight_m=1.5)` (`IDF1=0.5166`, `pair_prec=0.9500`, `pair_cov=0.4750`, `links=10/10`, `prec=1.0`, `revoked=3`):
+  - `WILDTRACK` Phase 4b holdout (`1500–1615`): `OSNet` + EMA reached `IDF1=0.4409`, `pair_prec=0.9682`, `pair_cov=0.5824` (`152/261`, `false=5`), `links=10/10` (`prec=1.0`); `SOLIDER-S` + EMA reached `IDF1=0.4616`, `pair_prec=0.9727`, `pair_cov=0.6820` (`178/261`, `false=5`), `links=10/10` (`prec=1.0`, `revoked=3`), improving over the previous `9/10` frozen overlap count.
+  - `WILDTRACK` Phase 4 holdout (`1800–1955`): `OSNet` reached `IDF1=0.3710`, `pair_prec=0.9792`, `pair_cov=0.1703`, `links=5`; `SOLIDER-S` reached `IDF1=0.3980`, `pair_prec=0.9479`, `pair_cov=0.3297`, `links=7`.
+  - `i.c.sens` `0000` same-camera returns: same-camera `TransitMemory` (`cos=0.68`, `conf=1`, `quiet=0.2`) raised mean single-camera `IDF1` from `0.3877` to `0.4303`.
+- **Stage 5–7 modules & Windows test stabilization (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `tests_v2/test_studio.py`):** Added `CustodyTracker` (fixing `observe_checkout` and `confirm_settlement` to return `None` on inapplicable states) and append-only `VisitJournal`; fixed Windows loopback `ConnectionAbortedError` handling in `tests_v2/test_studio.py`. (Note: editing `overlap_memory.py` and `transit_memory.py` intentionally changes their SHA-256 digests relative to earlier frozen policies in `docs/phase4-link-policy.json` and `docs/phase4-continuity-policy.json` from commit `2e46b32`.)

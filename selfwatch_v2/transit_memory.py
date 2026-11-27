@@ -1,6 +1,7 @@
 """Causal dormant-owner handoffs over configured camera transitions."""
 from dataclasses import dataclass
 import math
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,18 @@ class TransitMemory:
                         self.unresolved.pop(key, None)
                     else:
                         next_pending[key] = target, count
-            self.records[key] = gid, timestamp, active[key] if active[key] is not None else previous_feature
+            new_feat = active[key]
+            if new_feat is None:
+                feat = previous_feature
+            elif previous_feature is None:
+                feat = new_feat
+            elif float(previous_feature @ new_feat) >= 0.5:
+                merged = 0.75 * previous_feature + 0.25 * new_feat
+                n = float(np.linalg.norm(merged))
+                feat = merged / n if n > 1e-8 else previous_feature
+            else:
+                feat = previous_feature
+            self.records[key] = gid, timestamp, feat
             output[key] = gid
         self.pending = next_pending
         return output

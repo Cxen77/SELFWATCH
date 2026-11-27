@@ -91,6 +91,20 @@ class OverlapMemoryTests(unittest.TestCase):
         self.assertEqual(scores["same_view_returns"]["opportunities"], 1)
         self.assertEqual(scores["same_view_returns"]["median_delay_s"], .5)
 
+    def test_tracklet_prototype_blends_clean_frames_and_abstain_on_none(self):
+        memory = OverlapMemory(TimingRig(), LinkPolicy(confirmations=1, min_cosine=.7))
+        a0 = observation("a", 0, 0, feature=(1., 0.))
+        b0 = observation("b", 0, .05, feature=(1., 0.))
+        ids0, events0, _ = memory.update(0, [a0, b0])
+        self.assertEqual(ids0[a0.key], ids0[b0.key])
+        self.assertEqual(len(events0), 1)
+        # Missing crop on a brand-new rival still withholds confirmation
+        c = observation("a", .5, 0, local=2, feature=None)
+        d = observation("b", .5, .05, local=2, feature=(1., 0.))
+        ids1, events1, _ = memory.update(.5, [c, d])
+        self.assertNotEqual(ids1[c.key], ids1[d.key])
+        self.assertFalse(events1)
+
 
 if __name__ == "__main__":
     unittest.main()
