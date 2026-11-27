@@ -69,6 +69,37 @@ class ContinuityTests(unittest.TestCase):
         ids1 = tracker.update(.8, [reentered])
         self.assertEqual(ids1[reentered.key], ids0[first.key])
 
+    def test_route_windows_enforce_corridor_travel_times(self):
+        tracker = TransitMemory(
+            [("a", "b")],
+            TransitPolicy(cosine=.75, margin=.05, confirmations=1, quiet_s=.1, max_transit_s=2.),
+            route_windows={("a", "b"): (1.5, 4.0)},
+        )
+        src = sight("a", 1, feature=(1., 0.))
+        ids0 = tracker.update(0.0, [src])
+        # Too fast for corridor (dt = 0.8 < 1.5) -> must abstain
+        too_early = sight("b", 1, feature=(1., 0.))
+        ids_early = tracker.update(0.8, [too_early])
+        self.assertNotEqual(ids_early[too_early.key], ids0[src.key])
+        # Within route window (dt = 2.5 in [1.5, 4.0], beyond default 2.0s) -> links
+        dst = sight("b", 2, feature=(1., 0.))
+        ids_valid = tracker.update(2.5, [dst])
+        self.assertEqual(ids_valid[dst.key], ids0[src.key])
+
+    def test_bipartite_assignment_matches_two_distinct_handoffs(self):
+        tracker = TransitMemory(
+            [("a", "b")],
+            TransitPolicy(cosine=.70, margin=.08, confirmations=1, quiet_s=.2, max_transit_s=2.),
+        )
+        p1 = sight("a", 1, feature=(1., 0.))
+        p2 = sight("a", 2, feature=(0., 1.))
+        ids0 = tracker.update(0.0, [p1, p2])
+        d1 = sight("b", 10, feature=(0.98, 0.199))
+        d2 = sight("b", 20, feature=(0.199, 0.98))
+        ids1 = tracker.update(1.0, [d1, d2])
+        self.assertEqual(ids1[d1.key], ids0[p1.key])
+        self.assertEqual(ids1[d2.key], ids0[p2.key])
+
 
 if __name__ == "__main__":
     unittest.main()

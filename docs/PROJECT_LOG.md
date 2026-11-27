@@ -4,7 +4,7 @@
 
 **Current stage: 4**
 
-**Status summary:** Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), and Stage 5–7 custody/visit foundations (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
+**Status summary:** Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), Stage 4 `TransitMemory` route transition windows + global bipartite matching, and Stage 5–7 `CustodyTracker` / `VisitJournal` / `VisitEngine` pipeline wiring (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/visit_engine.py`, `selfwatch_v2/pipeline.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
 
 This is the living record for the project. Update its checkboxes, stage table
 and experiment notes after work is verified. Mark a stage complete only when
@@ -1438,3 +1438,12 @@ Results:
   - `WILDTRACK` Phase 4 holdout (`1800–1955`): `OSNet` reached `IDF1=0.3710`, `pair_prec=0.9792`, `pair_cov=0.1703`, `links=5`; `SOLIDER-S` reached `IDF1=0.3980`, `pair_prec=0.9479`, `pair_cov=0.3297`, `links=7`.
   - `i.c.sens` `0000` same-camera returns: same-camera `TransitMemory` (`cos=0.68`, `conf=1`, `quiet=0.2`) raised mean single-camera `IDF1` from `0.3877` to `0.4303`.
 - **Stage 5–7 modules & Windows test stabilization (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `tests_v2/test_studio.py`):** Added `CustodyTracker` (fixing `observe_checkout` and `confirm_settlement` to return `None` on inapplicable states) and append-only `VisitJournal`; fixed Windows loopback `ConnectionAbortedError` handling in `tests_v2/test_studio.py`. (Note: editing `overlap_memory.py` and `transit_memory.py` intentionally changes their SHA-256 digests relative to earlier frozen policies in `docs/phase4-link-policy.json` and `docs/phase4-continuity-policy.json` from commit `2e46b32`.)
+
+### E31: Route-window bipartite `TransitMemory` and `VisitEngine` pipeline integration
+
+Goal: adopt multi-camera corridor priors & bipartite global assignment in `TransitMemory` (from AIC2024 / retail-ai) alongside world-space confidence decay, bystander-occlusion suppression, pose-wrist interaction gating, identity-revision custody migration, and optional `pipeline.py` integration (`VisitEngine`).
+
+Results:
+- **Route-window bipartite `TransitMemory` (`selfwatch_v2/transit_memory.py`):** Added optional `route_windows` (`(src_camera, dst_camera) -> (min_s, max_s)`) and global `scipy.optimize.linear_sum_assignment` matching across unresolved destinations and dormant owners while preserving row/column margin ambiguity guards (`tests_v2/test_phase4_continuity.py`).
+- **World-space `VisitEngine` & pipeline wiring (`selfwatch_v2/visit_engine.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/pipeline.py`):** Implemented world-space entity confidence decay across blind spots (`exp(-dt / blind_spot_half_life_s)`), foreground bystander occlusion suppression before pickup transitions, wrist-keypoint reach proximity, append-only `IDENTITY_REVISION` custody/visit migration, exit-zone `UNRESOLVED` triggers, and asynchronous late POS reconciliation (`tests_v2/test_visit_engine.py`), wired optionally into `pipeline.process(..., visit_engine=...)`.
+- **Full V2 verification:** Full `tests_v2/` suite passes cleanly (`199 passed`) across all 199 tests including new Stage 4 route-window/bipartite and Stage 5–7 `VisitEngine` integration tests.

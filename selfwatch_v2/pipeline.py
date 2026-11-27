@@ -38,9 +38,10 @@ def commit_identity(observation,image,tracker,tracks,embeddings,identity):
     return tracks,timings
 
 
-def process(stream, detector, pose, trackers, appearance, identity, parallel=True):
+def process(stream, detector, pose, trackers, appearance, identity, parallel=True, visit_engine=None):
     pending=deque()
     executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="selfwatch-cpu-pose") if parallel else None
+    seen_identity_events=0
     try:
         for frame,image in stream:
             started=time.perf_counter()
@@ -62,10 +63,14 @@ def process(stream, detector, pose, trackers, appearance, identity, parallel=Tru
             timings.update(reid_ms=(time.perf_counter()-tick)*1000,reid_forward_ms=inference_ms)
             tracks,identity_times=commit_identity(observation,image,tracker,tracks,embeddings,identity)
             timings.update(identity_times)
+            new_events=None
+            if visit_engine is not None and hasattr(identity,'events'):
+                new_events=list(identity.events[seen_identity_events:])
+                seen_identity_events=len(identity.events)
             submitted=time.perf_counter()
             future=executor.submit(timed_pose,pose,observation,image,submitted) if executor else None
             payload=(future,None if future else timed_pose(pose,observation,image,submitted),
-                     image,tracks,diagnostics,timings,started)
+                     image,tracks,diagnostics,timings,started,visit_engine,new_events)
             pending.append(payload)
             if len(pending)>=(2 if parallel else 1):
                 yield resolve(pending.popleft())
@@ -77,8 +82,10 @@ def process(stream, detector, pose, trackers, appearance, identity, parallel=Tru
 
 
 def resolve(payload):
-    future,result,image,tracks,diagnostics,timings,started=payload
+    future,result,image,tracks,diagnostics,timings,started,visit_engine,new_events=payload
     observation,pose_times=future.result() if future else result
     timings.update(pose_times)
+    if visit_engine is not None:
+        timings["visit_snapshot"]=visit_engine.step(observation,tracks,identity_events=new_events)
     timings["processing_age_ms"]=(time.perf_counter()-started)*1000
     return observation,image,tracks,diagnostics,timings

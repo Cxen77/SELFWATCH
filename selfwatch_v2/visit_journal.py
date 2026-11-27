@@ -170,6 +170,35 @@ class VisitJournal:
             global_id=global_id,
             details={"from_camera": from_camera}))
 
+    def record_move(self, global_id, timestamp_s, camera_id, floor_xy_m):
+        return self.record(VisitEvent(
+            EventKind.MOVE, timestamp_s, camera_id,
+            global_id=global_id, floor_xy_m=floor_xy_m))
+
+    def record_identity_revision(self, old_global_id, new_global_id, timestamp_s, camera_id, reason="appearance_link"):
+        """Merge provisional visit history into target global_id via append-only audit entry."""
+        if old_global_id == new_global_id:
+            return self.active.get(new_global_id)
+        target = self._ensure_visit(new_global_id)
+        old = self.active.pop(old_global_id, None)
+        if old is not None:
+            for item_id in old.items_carried:
+                target.items_carried.add(item_id)
+                target.items_returned.discard(item_id)
+            target.items_returned.update(old.items_returned)
+            target.items_settled.update(old.items_settled)
+            target.items_unresolved.update(old.items_unresolved)
+            target.cameras_seen.update(old.cameras_seen)
+            target.first_seen_s = min(target.first_seen_s, old.first_seen_s)
+        revision = VisitEvent(
+            EventKind.IDENTITY_REVISION, timestamp_s, camera_id,
+            global_id=new_global_id,
+            details={"old_global_id": old_global_id, "reason": reason,
+                     "merged_events": len(old.events) if old else 0})
+        target.append(revision)
+        self.now = max(self.now, timestamp_s)
+        return target
+
     def _complete(self, global_id):
         visit = self.active.pop(global_id, None)
         if visit:
