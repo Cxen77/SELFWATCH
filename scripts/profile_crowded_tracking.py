@@ -19,8 +19,11 @@ def main():
     parser.add_argument('--modes',nargs='+',default=['detailed','fast','fast','detailed'])
     parser.add_argument('--pose-device',choices=['cpu','cuda'],default='cuda')
     parser.add_argument('--frames',type=int,default=12)
+    parser.add_argument('--trackers',nargs='+',default=['legacy'],help='legacy or a MotionGuard policy; one value, or one per mode')
     parser.add_argument('--no-reid-graph',action='store_true')
     args=parser.parse_args()
+    engines=args.trackers*len(args.modes) if len(args.trackers)==1 else args.trackers
+    if len(engines)!=len(args.modes):parser.error('Give one tracker, or one per mode')
     from selfwatch_v2.gpu_runtime import activate
     if args.pose_device=='cuda':activate()
     import cv2
@@ -29,6 +32,7 @@ def main():
     from selfwatch_v2.contracts import FrameRef
     from selfwatch_v2.pipeline import process
     from selfwatch_v2.legacy_guard import LegacyIdentityGuard
+    from selfwatch_v2.motion_guard import MotionGuard
     from selfwatch_v2.identity import SharedIdentity
     from selfwatch_v2.store import ObservationStore
     torch.set_num_threads(2)
@@ -56,7 +60,8 @@ def main():
             pose=ScheduledPose(models['pose'],interval_s=.5,max_people=2)
         if mode not in ('detailed','fast','balanced'):raise ValueError('Unknown profile mode')
         encoder=models['appearance'];encoder.states.clear();encoder.attention.clear()
-        tracker=LegacyIdentityGuard(log_dir=output_dir/f'trial-{trial}-memory')
+        tracker=(LegacyIdentityGuard(log_dir=output_dir/f'trial-{trial}-memory') if engines[trial]=='legacy'
+            else MotionGuard(engines[trial]))
         timings=[];records=[];people=[];save_times=[];started=time.perf_counter()
         try:
             with redirect_stdout(io.StringIO()),ObservationStore(output_dir/f'trial-{trial}.sqlite') as store:
@@ -73,7 +78,7 @@ def main():
         wall=time.perf_counter()-started
         means={key:statistics.mean(t.get(key,0) for t in timings) for key in
             ('detector_ms','pose_ms','reid_ms','cognitive_engine_ms','association_ms','processing_age_ms')}
-        result=dict(mode=mode,frames=len(timings),wall_seconds=wall,observations_per_s=len(timings)/wall,
+        result=dict(mode=mode,tracker=engines[trial],frames=len(timings),wall_seconds=wall,observations_per_s=len(timings)/wall,
             mean_ms=means,p95_processing_age_ms=sorted(t['processing_age_ms'] for t in timings)[max(0,int(len(timings)*.95)-1)],
             mean_persistence_ms=statistics.mean(save_times),people=dict(min=min(people),max=max(people),mean=statistics.mean(people)),
             observed_tracks=sum(len(t) for t in records),pose_device=args.pose_device,

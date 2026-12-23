@@ -92,7 +92,9 @@ class LiveMailbox:
 
 
 class Studio:
-    def __init__(self,root,device='0',worker=None,pose_device='cpu',reid_graph=True):
+    def __init__(self,root,device='0',worker=None,pose_device='cpu',reid_graph=True,tracker='motion'):
+        if tracker not in ('motion','legacy'):raise ValueError('Unknown tracker')
+        self.tracker=tracker
         self.root=Path(root).resolve();self.device=device;self.pose_device=pose_device
         self.reid_graph=reid_graph
         self.upload_dir=self.root/'runs'/'studio-uploads';self.upload_dir.mkdir(parents=True,exist_ok=True)
@@ -345,7 +347,6 @@ class Studio:
 
     def _work(self,job):
         import cv2
-        from .legacy_guard import LegacyIdentityGuard
         from .identity import SharedIdentity
         from .pipeline import process
         from .replay import replay
@@ -367,7 +368,12 @@ class Studio:
             from .pose_schedule import ScheduledPose
             pose=ScheduledPose(pose,interval_s=.5,max_people=2)
         identity=SharedIdentity(allow_overlap=True)
-        trackers={c:LegacyIdentityGuard(log_dir=job['output']/'cognitive_logs') for c in job['cameras']}
+        if self.tracker=='legacy':
+            from .legacy_guard import LegacyIdentityGuard
+            trackers={c:LegacyIdentityGuard(log_dir=job['output']/'cognitive_logs') for c in job['cameras']}
+        else:
+            from .motion_guard import MotionGuard
+            trackers={c:MotionGuard() for c in job['cameras']}
         raw=iter(job['mailbox']) if job['mailbox'] else self._native_stream(job) if job['kind']=='local' else replay(job['sources'])
         def stream():
             for frame,image in itertools.islice(raw,job['limit']):
@@ -385,7 +391,7 @@ class Studio:
             detector=detector.provenance,pose=pose.provenance,reid=appearance.provenance,
             timing_note=job['timing_note'],max_source_side=1280,live_capture_policy='latest frame per view',
             replay_policy='no observation dropping',cpu_gpu_overlap=self.pose_device=='cpu',retail_alerts=False,
-            performance=job['performance'],detailed_pose=job['pose'],mask_polygons=job['performance']=='detailed',
+            tracker_engine=self.tracker,performance=job['performance'],detailed_pose=job['pose'],mask_polygons=job['performance']=='detailed',
             pose_schedule=pose.provenance.get('scheduling'),
             model_warmup='Synthetic detector shapes and three pose crops; excluded from stored observations and timed processing',
             uploaded_sources=[dict(camera_id=s.camera_id,path=str(s.path),fps=s.fps,offset_s=s.offset_s) for s in job['sources']])
@@ -424,7 +430,7 @@ class Studio:
         if records:
             data=dict(schema_version=1,name='SELFWATCH camera workspace',run_id=job['id'],sample=job['id'],
                 cameras=job['cameras'],frames=records,pose=pose.provenance,identity=identity.snapshot(),variants={},
-                tracker_engine='legacy',timeline_semantics=job['timing_note'],
+                tracker_engine=self.tracker,timeline_semantics=job['timing_note'],
                 identity_semantics='Experimental visual associations; no identity accuracy claim')
             (job['output']/'data.json').write_text(json.dumps(data,allow_nan=False),encoding='utf-8');write_review_assets(job['output'])
             (job['output']/'summary.json').write_text(json.dumps(dict(frames=len(records),wall_seconds=time.perf_counter()-start,
@@ -579,6 +585,7 @@ def main():
     parser.add_argument('--port',type=int,default=8766);parser.add_argument('--device',default='0')
     parser.add_argument('--alias-port',type=int,default=8765)
     parser.add_argument('--pose-device',choices=('auto','cpu','cuda'),default='auto')
+    parser.add_argument('--tracker',choices=('motion','legacy'),default='motion',help='legacy keeps the original phantom/warm-memory engine')
     parser.add_argument('--no-reid-graph',action='store_true',help='Use original OSNet execution for comparison/troubleshooting')
     parser.add_argument('--root',type=Path,default=Path(__file__).resolve().parents[1]);args=parser.parse_args()
     pose_device='cpu'
@@ -596,7 +603,7 @@ def main():
                     import torch
                     if torch.cuda.mem_get_info()[0]>=3*1024**3:pose_device='cuda'
             except Exception as exc:print(f'GPU pose unavailable; using CPU: {exc}',flush=True)
-    studio=Studio(args.root,args.device,pose_device=pose_device,reid_graph=not args.no_reid_graph);server=Server(('127.0.0.1',args.port),studio)
+    studio=Studio(args.root,args.device,pose_device=pose_device,reid_graph=not args.no_reid_graph,tracker=args.tracker);server=Server(('127.0.0.1',args.port),studio)
     alias=None
     if args.alias_port and args.alias_port!=args.port:
         alias=RedirectServer(('127.0.0.1',args.alias_port),args.port)

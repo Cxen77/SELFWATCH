@@ -17,7 +17,7 @@ from engine.pipeline import SelfWatchPipeline, STATE_ACTIVE, STATE_THINKING, STA
 from trackers.strongsort_tracker import StrongSORTTracker
 from memory.contradiction import ContradictionDetector
 from memory.gait import GaitSignature
-from .tracking import iou
+from .tracking import iou, missing_owner_regions
 
 
 class NoImplicitInference:
@@ -81,20 +81,7 @@ class LegacyIdentityGuard:
         """
         if (frame.camera_id,frame.stream_epoch)!=(self.camera,self.epoch):
             return []
-        regions=[]
-        for record in self.memory:
-            seen=record.get('last_seen_s')
-            box=record.get('predicted_box_xyxy',[])
-            if (record['observed'] or record['state'] not in ('HELD','THINKING','PHANTOM')
-                or seen is None or not 0<=frame.captured_at_s-seen<=2.
-                or record.get('prediction_confidence',1.)<.3 or len(box)!=4):
-                continue
-            if not all(math.isfinite(x) for x in box):continue
-            x1,y1,x2,y2=box
-            clipped=(max(0.,x1),max(0.,y1),min(float(frame.width),x2),min(float(frame.height),y2))
-            if clipped[2]>clipped[0] and clipped[3]>clipped[1]:
-                regions.append((seen,clipped))
-        return [box for _,box in sorted(regions,key=lambda row:-row[0])[:4]]
+        return missing_owner_regions(self.memory,frame)
 
     def preview(self, frame, instances):
         """ROI scheduling hints only. The original engine makes ALL associations."""

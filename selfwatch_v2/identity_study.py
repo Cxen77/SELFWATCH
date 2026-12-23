@@ -19,6 +19,7 @@ import numpy as np
 from .contracts import FrameRef,Instance,Observation
 from .identity import SharedIdentity
 from .legacy_guard import LegacyIdentityGuard
+from .motion_guard import MotionGuard
 from .pipeline import commit_identity
 from .replay import load_manifest,replay
 from .tracking import LocalTracker,iou
@@ -46,7 +47,8 @@ def restore(record):
 class Trial:
     def __init__(self,kind,sources):
         self.kind=kind
-        self.trackers={s.camera_id:LocalTracker() if kind=='baseline' else LegacyIdentityGuard(weak_births=kind=='weak_births') for s in sources}
+        self.trackers={s.camera_id:LocalTracker() if kind=='baseline' else MotionGuard() if kind=='motion'
+            else LegacyIdentityGuard(weak_births=kind=='weak_births') for s in sources}
         self.identity=SharedIdentity(allow_overlap=True)
         self.tokens=set();self.gids=set();self.counts=Counter();self.cpu=[]
 

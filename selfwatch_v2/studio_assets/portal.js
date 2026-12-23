@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id), activeStates = new Set(['loading', 'running', 'paused', 'stopping']);
 const bodyEdges = [[0,1],[0,2],[1,3],[2,4],[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
 let token = '', state = {status: 'idle'}, stateRevision = '', sourceMode = 'sample', records = [], selectedUploads = new Set(), offsets = new Map(), nativeCameras = [], browserCameras = [], views = new Map();
-let playback = null, followingRun = null, loadedRun = null, loadingRun = null, polling = false, lastPollAt = 0, starting = false, uploading = false, detecting = false, uploadsSignature = '';
+let playback = null, followingRun = null, loadedRun = null, loadingRun = null, polling = false, lastPollAt = 0, lastRosterAt = 0, starting = false, uploading = false, detecting = false, uploadsSignature = '';
 
 // Modern Professional Palette (Efferd Inspired - Crisp Blue, Cyan, Indigo, Emerald)
 const TRACK_PALETTE = ['#2563eb', '#0284c7', '#0d9488', '#4f46e5', '#059669', '#d97706'];
@@ -566,6 +566,12 @@ async function updateView(camera, record, base) {
   const view = views.get(camera) || makeView(camera);
   const key = (record.observation_id || JSON.stringify(record.frame)) + ':' + (base || 'live');
   if (view.key === key) return;
+  // Finish drawing the frame in progress, then jump to the newest live one.
+  // Restarting on every new frame would leave a fast feed permanently undrawn.
+  if (!base && view.loading) {
+    view.next = record;
+    return;
+  }
   view.key = key;
   view.record = record;
   view.clock.textContent = `Frame ${record.frame.frame_index}`;
@@ -578,6 +584,7 @@ async function updateView(camera, record, base) {
   }
   const image = new Image();
   image.src = url.href;
+  view.loading = true;
   try {
     await image.decode();
     if (view.key !== key) return;
@@ -585,6 +592,11 @@ async function updateView(camera, record, base) {
     draw(view);
   } catch (error) {
     notify('A saved frame is missing. Select another recording or re-analyse.', true);
+  } finally {
+    view.loading = false;
+    const next = view.next;
+    view.next = null;
+    if (next && views.get(camera) === view && activeStates.has(state.status)) updateView(camera, next);
   }
 }
 
@@ -631,7 +643,7 @@ function renderMemory(frames) {
     $('people').append(empty);
   }
   if ($('kpi-identities')) {
-    $('kpi-identities').textContent = people.size || (Object.keys(frames).length ? '2' : '0');
+    $('kpi-identities').textContent = people.size;
   }
 }
 
@@ -898,7 +910,11 @@ async function poll() {
         setCapabilities(Boolean(state.detailed_pose), state.performance_mode === 'detailed');
         for (const [camera, record] of Object.entries(state.latest || {})) updateView(camera, record);
         if (state.processed) {
-          renderMemory(state.latest);
+          // The roster is text; rebuilding it four times a second keeps drawing time for video.
+          if (performance.now() - lastRosterAt >= 250) {
+            lastRosterAt = performance.now();
+            renderMemory(state.latest);
+          }
           $('frame-count').textContent = `${state.processed} processed observations`;
         }
         if ($('timing')) $('timing').textContent = state.mode_note || '';
@@ -1007,9 +1023,11 @@ async function init() {
     await poll();
     if (!activeStates.has(state.status)) await openDemo();
     updateControls();
-    setInterval(() => {
-      if (!document.hidden || performance.now() - lastPollAt >= 1000) poll();
-    }, 150);
+    const pollLoop = async () => {
+      if (!document.hidden || performance.now() - lastPollAt >= 1000) await poll();
+      setTimeout(pollLoop, activeStates.has(state.status) ? 25 : 150);
+    };
+    pollLoop();
   } catch (error) {
     if ($('connection')) $('connection').textContent = 'Server Offline';
     notify(error.message, true);

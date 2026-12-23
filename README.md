@@ -9,7 +9,12 @@ http://127.0.0.1:8766/: separate video/camera/demo sources, one-click laptop
 capture, inline Play/Pause/seek/step controls, analysis Pause/Resume/Stop, actual
 processing FPS and person memory. The old 8765 address redirects to it.
 Start `.\scripts\start-studio.ps1`. Progress and paper-writing evidence live in
-the [master project log](docs/PROJECT_LOG.md); the current research stage is 2.
+the [master project log](docs/PROJECT_LOG.md); the current research stage is 4.
+
+The portal now uses a two-stage motion tracker by default. On held-out MOT17-09
+it cut ID switches from 122 to 39 and raised IDF1 from 55.0% to 64.6% against the
+original engine, at slightly higher speed. Start the portal module with
+`--tracker legacy` to use the original engine. See E32 in the log for limits.
 
 A frozen COCO-WholeBody diagnostic and CPU/CUDA hand-refinement comparison now
 measure body/hand localization separately from detector misses. Predicted-ROI
@@ -38,7 +43,7 @@ shared Person IDs and memory states are visible. Start it with
 `.\scripts\open-review.ps1`. The document lists active, advisory and retained
 components, along with current verification and limitations.
 
-V2 implementation has started on `codex/v2-replay-perception`: a recorded-video
+V2 implementation lives on `main`: a recorded-video
 YOLO runner with explicit detection/segmentation/pose outputs, camera-scoped
 timestamps, provenance and durable observations. See [v2 usage](docs/V2_IMPLEMENTATION.md).
 The historical performance claims below describe the old project and have not

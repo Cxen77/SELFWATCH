@@ -71,7 +71,7 @@ function render(){
  const identity=selectedIdentity();
  if(identity){
    const links=identity.links.filter(e=>e.captured_at_s<=t+1e-8),recoveries=(identity.protected_recoveries||[]).filter(e=>e.captured_at_s<=t+1e-8);
-   const policy=data.tracking_cases?.[trackingCase()]||(data.tracker_engine==='legacy'?'Original phantom, warm-memory and ownership engine':'Identity memory');
+   const policy=data.tracking_cases?.[trackingCase()]||(data.tracker_engine==='legacy'?'Original phantom, warm-memory and ownership engine':data.tracker_engine==='motion'?'Two-stage motion tracking with shared identity':'Identity memory');
    $('identity-summary').textContent=`${policy}. ${recoveries.length} protected returns · ${links.length} cross-view / appearance revisions by ${t.toFixed(2)} s.`;
    $('identity-links').replaceChildren();
    [...links.map(e=>({...e,kind:'link'})),...recoveries.map(e=>({...e,kind:'recovery'}))].sort((a,b)=>a.captured_at_s-b.captured_at_s).forEach(e=>{const p=document.createElement('p');p.textContent=e.kind==='recovery'?`${e.captured_at_s.toFixed(2)} s: ${e.camera_id}, Person ${e.global_id} returned with its held ID.`:`${e.captured_at_s.toFixed(2)} s: ${e.camera_id}, provisional Person ${e.old_global_id} linked to Person ${e.global_id}; cosine ${e.cosine.toFixed(2)}. Appearance hypothesis.`;$('identity-links').appendChild(p);});

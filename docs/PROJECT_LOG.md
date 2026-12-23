@@ -1,10 +1,10 @@
 # SELFWATCH master plan and research log
 
-**Updated: 28 November 2026**
+**Updated: 24 December 2026**
 
 **Current stage: 4**
 
-**Status summary:** Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), Stage 4 `TransitMemory` route transition windows + global bipartite matching, and Stage 5–7 `CustodyTracker` / `VisitJournal` / `VisitEngine` pipeline wiring (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/visit_engine.py`, `selfwatch_v2/pipeline.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
+**Status summary:** E32 replaced the live camera-local tracker with a two-stage motion tracker (MOT17-09 ID switches 122 to 39, IDF1 55.0% to 64.6%) and removed the portal display cap. Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), Stage 4 `TransitMemory` route transition windows + global bipartite matching, and Stage 5–7 `CustodyTracker` / `VisitJournal` / `VisitEngine` pipeline wiring (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/visit_engine.py`, `selfwatch_v2/pipeline.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
 
 This is the living record for the project. Update its checkboxes, stage table
 and experiment notes after work is verified. Mark a stage complete only when
@@ -1447,3 +1447,83 @@ Results:
 - **Route-window bipartite `TransitMemory` (`selfwatch_v2/transit_memory.py`):** Added optional `route_windows` (`(src_camera, dst_camera) -> (min_s, max_s)`) and global `scipy.optimize.linear_sum_assignment` matching across unresolved destinations and dormant owners while preserving row/column margin ambiguity guards (`tests_v2/test_phase4_continuity.py`).
 - **World-space `VisitEngine` & pipeline wiring (`selfwatch_v2/visit_engine.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/pipeline.py`):** Implemented world-space entity confidence decay across blind spots (`exp(-dt / blind_spot_half_life_s)`), foreground bystander occlusion suppression before pickup transitions, wrist-keypoint reach proximity, append-only `IDENTITY_REVISION` custody/visit migration, exit-zone `UNRESOLVED` triggers, and asynchronous late POS reconciliation (`tests_v2/test_visit_engine.py`), wired optionally into `pipeline.process(..., visit_engine=...)`.
 - **Full V2 verification:** Full `tests_v2/` suite passes cleanly (`199 passed`) across all 199 tests including new Stage 4 route-window/bipartite and Stage 5–7 `VisitEngine` integration tests.
+
+### E32: Two-stage motion tracker and live-view smoothness, 24 December 2026
+
+Goal: stop losing to plain ByteTrack on identical detections (E22) without
+slowing the live feed. `selfwatch_v2/motion_guard.py` adds a capture-time Kalman
+tracker with ByteTrack-style confident and weak association, two-sighting
+births, appearance re-ranking of spatially valid pairs, and margin-guarded
+appearance recovery for up to 30 s. SharedIdentity still owns global IDs.
+
+Six presets were compared on MOT17-02 at 30 and 10 FPS. The rule in
+`scripts/select_motion_policy.py` (greatest IDF1 + HOTA over both rates) selected
+`motion_birth40`. The policy was frozen, then scored once on MOT17-09. The rule
+was written after the development scores were seen, and before evaluation.
+MOT17-09 had already been used to score other trackers in E22.
+
+| MOT17-09, same detections | ID switches | IDF1 | HOTA | Recall | Precision | CPU ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Original memory tracker, 30 FPS | 122 | 55.0% | 40.9% | 52.9% | 93.8% | 7.6 |
+| Frozen 0.03 margin (E22), 30 FPS | 96 | 57.8% | 42.9% | 54.2% | 94.1% | 7.6 |
+| ByteTrack (E22), 30 FPS | 36 | 57.2% | 46.3% | 62.6% | 95.8% | n/a |
+| **Motion tracker, 30 FPS** | **39** | **64.6%** | **49.8%** | **65.8%** | **93.3%** | **3.1** |
+| Original memory tracker, 10 FPS | 69 | 57.6% | 43.0% | 55.7% | 93.8% | 6.7 |
+| **Motion tracker, 10 FPS** | **22** | **68.7%** | **51.5%** | **64.2%** | **94.6%** | **3.8** |
+
+It beats ByteTrack on HOTA, IDF1 and recall, and has three more ID switches with
+lower precision. The stated exit condition (beat ByteTrack on both HOTA and
+switches) is therefore only half met.
+
+Negative results:
+
+- Caching detections at confidence 0.1 instead of 0.25 lowered `motion_birth40`
+  development scores at both rates. The detector cutoff stays at 0.25.
+- FP16 detection did not raise throughput (45 against 48 FPS) and is not used.
+- At 2 FPS the new tracker is not better. WILDTRACK online IDF1, new against
+  original: 36.8/39.7%, 32.6/31.8% and 31.6/35.2% on the pilot, Phase 4b and
+  Phase 4 segments. Use `--tracker legacy` for feeds this slow.
+- Cross-camera handoff was not changed or measured. Gate C remains open.
+
+Speed on the RTX 4060 laptop, with the portal's models and scheduled ReID:
+
+| Offline replay | Original | Motion |
+|---|---:|---:|
+| MOT17-09 at 10 FPS source, Tracking mode (two trials each) | 46.2, 46.7 | 48.7, 47.5 |
+| WILDTRACK C1, 13.3 people, Tracking mode (two trials each) | 31.6, 32.3 | 34.0, 33.5 |
+| Same, Balanced | 17.2 | 17.8 |
+| Same, Detailed | 10.9 | 11.1 |
+
+The original tracker logged about 10 FPS on the crowded Tracking test in E21 and
+32 FPS now, so this machine's state changed between dates. Compare only trials
+from one session.
+
+The portal polled every 150 ms, which capped the picture at 6-7 updates per
+second whatever the processing rate. It now polls 25 ms after each reply, always
+finishes drawing a frame before jumping to the newest, and redraws the roster
+four times a second. The default browser-camera rate is 15 instead of 10. The
+identity tile no longer shows a placeholder "2" when nobody is tracked.
+
+| Simulated live cameras (`scripts/check_live_feed.py`) | Processed FPS | Viewer updates/s per camera | Result age p50 / p95 |
+|---|---:|---:|---:|
+| 1 camera at 15 FPS | 15.1 | 15.2 | 29 / 37 ms |
+| 1 camera at 30 FPS | 29.8 | 19.3 | 24 / 38 ms |
+| 3 cameras at 15 FPS | 41.9 | 12.2-12.4 | 48 / 85 ms |
+| 1 camera at 15 FPS, Balanced | 14.9 | 14.5 | 24 / 56 ms |
+
+The first three columns come from a client making the page's HTTP calls. The page
+itself drew 13.1 and 13.4 new frames per second for two 15 FPS cameras. These
+tests post MOT17 images over loopback; physical camera capture was not tested.
+Live sessions still end at the frame limit (600 by default, 3,000 at most).
+
+Evidence: `runs/motion-dev2-c25-s1`, `-s3`, `runs/motion-dev2-c10-s1`, `-s3`,
+`runs/motion-policy-v1.json`, `runs/motion-eval-s1`, `-s3`, `runs/live-profile-v1`,
+`runs/crowded-motion-v1.json` and `runs/wildtrack-motion-*`. After the freeze,
+`motion_guard.py` gained only the `LIVE_POLICY` default name, so its hash differs
+from the frozen policy file.
+
+```powershell
+python -m selfwatch_v2.mot_continuity replay --sequence MOT17-02-FRCNN --stride 3 --cache runs/mot17-continuity-cache-dev-v1 --output runs/motion-dev-repeat --cases motion motion_full motion_birth40
+python -m scripts.profile_live_tracking --output runs/live-profile-repeat
+python -m scripts.check_live_feed --port 8766 --cameras 3 --rate 15
+```

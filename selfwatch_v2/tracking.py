@@ -12,6 +12,23 @@ def iou(a, b):
     return intersection / union if union > 0 else 0
 
 
+def missing_owner_regions(memory, frame):
+    """Up to four recent missing-owner boxes: detector attention, never evidence."""
+    regions = []
+    for record in memory:
+        seen, box = record.get('last_seen_s'), record.get('predicted_box_xyxy', [])
+        if (record['observed'] or record['state'] not in ('HELD', 'THINKING', 'PHANTOM')
+                or seen is None or not 0 <= frame.captured_at_s-seen <= 2.
+                or record.get('prediction_confidence', 1.) < .3 or len(box) != 4
+                or not all(math.isfinite(x) for x in box)):
+            continue
+        x1, y1, x2, y2 = box
+        clipped = (max(0., x1), max(0., y1), min(float(frame.width), x2), min(float(frame.height), y2))
+        if clipped[2] > clipped[0] and clipped[3] > clipped[1]:
+            regions.append((seen, clipped))
+    return [box for _, box in sorted(regions, key=lambda row: -row[0])[:4]]
+
+
 @dataclass
 class Track:
     local_id: int

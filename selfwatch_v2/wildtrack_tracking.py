@@ -94,7 +94,7 @@ def main():
     detector.include_masks=False
     encoder=AppearanceEncoder('weights/osnet/osnet_x1_0_msmt17.pth')
     sources=[SimpleNamespace(camera_id=f'C{c}') for c in cameras]
-    trials={key:Trial(key,sources) for key in ('baseline','legacy','weak_births')}
+    trials={key:Trial(key,sources) for key in ('baseline','legacy','weak_births','motion')}
     run_id=f'wildtrack-pilot:{digest(manifest_path)[:16]}'
     predictions=[];annotations=[];counts=Counter();vectors={}
     try:
@@ -131,7 +131,7 @@ def main():
             trial.close()
     data=dict(run_id=run_id,frames=predictions,tracking_cases={
         'baseline':'Motion/IoU + shared identity','legacy':'Original cognitive tracking + shared identity',
-        'weak_births':'Tentative births + shared identity','camera_local':'Same legacy tracks; camera-scoped IDs'},
+        'weak_births':'Tentative births + shared identity','motion':'Two-stage motion tracking + shared identity','camera_local':'Same legacy tracks; camera-scoped IDs'},
         identity_by_case={key:trial.identity.snapshot() for key,trial in trials.items()})
     labels=dict(run_id=run_id,source=REFERENCE,scope='Published people within annotated ground region; boxes clipped to image.',frames=annotations)
     for name,payload in (('predictions',data),('annotations',labels)):

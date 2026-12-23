@@ -17,6 +17,7 @@ from .appearance import AppearanceEncoder
 from .identity import SharedIdentity
 from .pipeline import process
 from .legacy_guard import LegacyIdentityGuard
+from .motion_guard import MotionGuard
 
 
 def write_review_assets(output):
@@ -55,8 +56,9 @@ def build(args):
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "images").mkdir()
     tracker_engine=getattr(args,'tracker_engine','legacy')
-    trackers = {s.camera_id: LegacyIdentityGuard(log_dir=args.output/'cognitive_logs')
-                if tracker_engine=='legacy' else LocalTracker() for s in sources}
+    build_tracker = {'legacy': lambda: LegacyIdentityGuard(log_dir=args.output/'cognitive_logs'),
+                     'motion': MotionGuard, 'baseline': LocalTracker}[tracker_engine]
+    trackers = {s.camera_id: build_tracker() for s in sources}
     frames, counts, totals = [], Counter(), Counter()
     timing_records=[]
     stream = replay(sources)
@@ -161,7 +163,7 @@ def main():
     parser.add_argument("--reid-margin",type=float,default=.06)
     parser.add_argument("--allow-overlap",action="store_true",help="Permit active identities in other views as candidates")
     parser.add_argument("--serial",action="store_true",help="Disable CPU/GPU overlap for controlled comparison")
-    parser.add_argument("--tracker-engine",choices=('legacy','baseline'),default='legacy',
+    parser.add_argument("--tracker-engine",choices=('legacy','motion','baseline'),default='legacy',
                         help="Original full cognitive stack (default) or earlier motion baseline for ablation")
     parser.add_argument('--person-rotation-mode',choices=('off','weak','memory','always'),default='off',
                         help='Optional same-model person recovery; extra GPU passes, default off')
