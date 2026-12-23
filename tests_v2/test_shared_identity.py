@@ -36,6 +36,33 @@ class SharedIdentityTests(unittest.TestCase):
         self.assertNotEqual(memory.events[0]['old_global_id'],memory.events[0]['global_id'])
         self.assertEqual(memory.registry.get_memory_entry(b['global_id']).last_seen_time,.3)
 
+    def walk(self, routes):
+        from selfwatch_v2.route_memory import Route
+        table=None if routes is None else {pair:Route(10.,1.,6.,14.) for pair in routes}
+        memory=SharedIdentity(allow_overlap=True,routes=table)
+        person=self.observe(memory,"A",0,[1,0])['global_id']
+        self.observe(memory,"A",.2,[1,0])
+        self.observe(memory,"B",10.,[1,0])
+        return person,self.observe(memory,"B",10.3,[1,0])['global_id'],memory
+
+    def test_camera_routes_gate_links_between_separate_cameras(self):
+        person,arrival,_=self.walk(None)
+        self.assertEqual(arrival,person)  # unchanged without routes
+        person,arrival,memory=self.walk([("A","B")])
+        self.assertEqual(arrival,person)
+        self.assertEqual(memory.snapshot()['policy']['routes'],[["A","B"]])
+        for routes in ([("B","A")],[("A","C")]):  # wrong direction, or no route to this camera
+            person,arrival,_=self.walk(routes)
+            self.assertNotEqual(arrival,person)
+
+    def test_route_walking_time_rejects_an_impossibly_fast_arrival(self):
+        from selfwatch_v2.route_memory import Route
+        memory=SharedIdentity(allow_overlap=True,routes={("A","B"):Route(10.,1.,6.,14.)})
+        person=self.observe(memory,"A",0,[1,0])['global_id']
+        self.observe(memory,"A",.2,[1,0])
+        for t in (3.,3.3,3.6):
+            self.assertNotEqual(self.observe(memory,"B",t,[1,0])['global_id'],person)
+
     def test_ambiguous_lookalikes_abstain(self):
         memory=SharedIdentity(allow_overlap=True)
         self.observe(memory,"A",0,[1,0],1)

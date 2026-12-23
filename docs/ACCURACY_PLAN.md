@@ -19,6 +19,9 @@ installed Ultralytics already uses the NMS head by default). Deferred crossing
 decisions and a controlled ReID-schedule test are still to do. The Phase 3 rules
 for non-overlapping views and the Phase 4 interval, wiring and correction code are
 built and checked in simulation or code tests only (E34); both still need real data.
+E35 closed the remaining Phase 0 items: the ReID schedule costs at most about 3
+IDF1 points, and crossing repair gave no gain on MOT17-02. SOLIDER-S is too slow
+for the live default without TensorRT.
 
 ## 1. Where accuracy is lost today
 

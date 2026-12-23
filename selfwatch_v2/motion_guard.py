@@ -10,6 +10,7 @@ Local IDs are scoped to one camera and stream epoch. SharedIdentity remains the
 only allocator of outward-facing Person IDs.
 """
 from collections import deque
+from itertools import combinations
 from dataclasses import dataclass, replace
 import math
 
@@ -34,6 +35,10 @@ class MotionPolicy:
     recovery_cosine: float = .75
     recovery_margin: float = .06
     recovery_speed: float = 1.5     # person heights per second
+    crossing_votes: int = 0         # 0 disables swap repair after two people cross
+    crossing_iou: float = .3
+    crossing_s: float = 3.
+    crossing_margin: float = .1
 
     def __post_init__(self):
         if not 0 <= self.low_score <= self.high_score <= self.birth_score <= 1:
@@ -48,6 +53,7 @@ POLICIES = {
     "motion_recovery": MotionPolicy(recovery_s=30.),
     "motion_full": MotionPolicy(appearance_weight=.25, recovery_s=30.),
     "motion_birth40": MotionPolicy(high_score=.4, birth_score=.4, appearance_weight=.25, recovery_s=30.),
+    "motion_crossing": MotionPolicy(high_score=.4, birth_score=.4, appearance_weight=.25, recovery_s=30., crossing_votes=2),
     "motion_birth30": MotionPolicy(high_score=.3, birth_score=.3, appearance_weight=.25, recovery_s=30.),
 }
 
@@ -153,11 +159,11 @@ class MotionGuard:
         self.policy = POLICIES[policy] if isinstance(policy, str) else policy
         self.camera = self.epoch = self.previous_time = None
         self.memory, self.audit = [], {}
-        self.tracks, self.next_id = [], 1
+        self.tracks, self.next_id, self.watch = [], 1, {}
 
     def _reset(self, frame):
         self.camera, self.epoch, self.previous_time = frame.camera_id, frame.stream_epoch, None
-        self.tracks, self.next_id, self.memory = [], 1, []
+        self.tracks, self.next_id, self.memory, self.watch = [], 1, [], {}
 
     def recovery_regions(self, frame):
         if (frame.camera_id, frame.stream_epoch) != (self.camera, self.epoch):
@@ -229,7 +235,7 @@ class MotionGuard:
     def commit(self, frame, instances, image, embeddings):
         policy, now = self.policy, frame.captured_at_s
         self._matched = {}
-        self._counts = dict(confident=0, weak=0, tentative=0, births=0, recoveries=0, ambiguous_recoveries=0)
+        self._counts = dict(confident=0, weak=0, tentative=0, births=0, recoveries=0, ambiguous_recoveries=0, crossing_swaps=0)
         first = self.previous_time is None
         high = [(i, p) for i, p in self._people if p.score >= policy.high_score]
         low = [(i, p) for i, p in self._people if p.score < policy.high_score]
@@ -287,6 +293,8 @@ class MotionGuard:
 
         keep = max(policy.lost_s, policy.recovery_s)
         self.tracks = [t for t in self.tracks if now-t.last_seen <= keep]
+        if policy.crossing_votes:
+            self._crossings(now, embeddings)
         self.previous_time = now
         output = [dict(instance_index=i, camera_id=frame.camera_id, stream_epoch=frame.stream_epoch,
                        local_id=t.local_id, tracker_local_id=t.local_id, hits=t.hits,
@@ -303,6 +311,50 @@ class MotionGuard:
                           warm_count=0, frozen_local_ids=[], suppressed_entries=[], association=dict(self._counts))
         self.continuity_audit = dict(self._counts)
         return sorted(output, key=lambda t: t["instance_index"])
+
+    def _crossings(self, now, embeddings):
+        """Repair an ID swap between two people who crossed.
+
+        Their appearance is remembered when the boxes start to overlap. Once they
+        are apart, each fresh embedding votes for its own or the other memory.
+        Enough clear votes against both give one swap; anything less changes nothing.
+        """
+        policy = self.policy
+        live = {t.local_id: t for t in self.tracks if t.confirmed}
+        apart = lambda a, b: iou_matrix([a.last_box], [b.last_box])[0, 0] < policy.crossing_iou
+        for a, b in combinations([t for t in live.values() if t.last_seen == now], 2):
+            key = tuple(sorted((a.local_id, b.local_id)))
+            if key not in self.watch and a.embedding is not None and b.embedding is not None and not apart(a, b):
+                self.watch[key] = dict(until=now+policy.crossing_s, votes={k: [] for k in key},
+                                       memory={a.local_id: a.embedding.copy(), b.local_id: b.embedding.copy()})
+        fresh = {}
+        for index, track in self._matched.items():
+            vector = embeddings.get(index)
+            if vector is not None:
+                vector = np.asarray(vector, float)
+                fresh[track.local_id] = vector/max(np.linalg.norm(vector), 1e-8)
+        for key, watch in list(self.watch.items()):
+            a, b = live.get(key[0]), live.get(key[1])
+            if a is None or b is None or now > watch["until"]:
+                del self.watch[key]
+                continue
+            if not apart(a, b):
+                watch["until"] = now+policy.crossing_s
+                continue
+            for own, other in (key, key[::-1]):
+                if own in fresh:
+                    watch["votes"][own].append(float(fresh[own] @ watch["memory"][own])-float(fresh[own] @ watch["memory"][other]))
+            votes = list(watch["votes"].values())
+            if min(map(len, votes)) < policy.crossing_votes:
+                continue
+            del self.watch[key]
+            if all(np.mean(v) <= -policy.crossing_margin for v in votes):
+                a.local_id, b.local_id = b.local_id, a.local_id
+                a.hits, b.hits = b.hits, a.hits
+                a.embedding, b.embedding = watch["memory"][a.local_id], watch["memory"][b.local_id]
+                a.method = b.method = "crossing_repair"
+                self._counts["crossing_swaps"] += 1
+                live = {t.local_id: t for t in self.tracks if t.confirmed}
 
     @staticmethod
     def _record(track, now):

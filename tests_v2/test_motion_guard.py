@@ -56,6 +56,32 @@ class MotionGuardTest(unittest.TestCase):
         ids = self.run_steps(MotionGuard(), steps)
         self.assertEqual((ids[0][0], ids[0][1]), (ids[-1][0], ids[-1][1]))
 
+    def test_crossing_repair_undoes_a_swap_only_on_clear_appearance_votes(self):
+        red, blue = np.array([1., 0.]), np.array([0., 1.])
+        def play(swap, after):
+            guard = MotionGuard("motion_crossing")
+            def step(n, xs, vectors):
+                people = [person(x) for x in xs]
+                guard.preview(frame(n, n/10), people)
+                return {t["instance_index"]: t["local_id"] for t in guard.commit(frame(n, n/10), people, None, vectors)}
+            ids = step(0, (100, 300), {0: red, 1: blue})
+            for n, x in enumerate(range(280, 100, -20), 1):  # blue walks up to red
+                step(n, (100, x), {})
+            self.assertEqual(len(guard.watch), 1)
+            if swap:  # the association error this step exists to repair
+                a, b = guard.tracks
+                a.local_id, b.local_id = b.local_id, a.local_id
+            for n, x in enumerate((140, 160, 180, 200, 220, 240), 10):  # apart again
+                out = step(n, (100, x), after)
+            return ids, out, guard
+        ids, out, guard = play(True, {0: red, 1: blue})
+        self.assertEqual(out, ids)
+        self.assertEqual(guard.watch, {})
+        ids, out, _ = play(False, {0: red, 1: blue})
+        self.assertEqual(out, ids)  # a correct assignment is left alone
+        ids, out, _ = play(True, {0: red})  # one person's evidence is not enough
+        self.assertNotEqual(out, ids)
+
     def test_same_motion_is_tracked_at_seven_and_thirty_hz(self):
         for hz in (7., 30.):
             steps = [([person(100+90*i/hz)], {}) for i in range(int(4*hz))]

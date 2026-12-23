@@ -28,6 +28,7 @@ from urllib.parse import parse_qs,unquote,urlsplit
 from types import SimpleNamespace
 
 from .contracts import FrameRef
+from .route_memory import routes_from_json
 from .sessions import RETAIN_MINUTES,Recording,clear_sessions,list_sessions,low_disk
 
 
@@ -203,8 +204,9 @@ class Studio:
                     or any(not isinstance(c,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,40}',c) for c in cameras)):
                     raise ValueError('Choose one to three distinct browser cameras')
                 labels={c:c for c in cameras};note='Server receipt time; no hardware camera clock, metric depth or calibrated synchronization'
+            routes=self._routes(cameras) if kind in ('browser','local') else None
             output=self.root/'runs'/run_id;output.mkdir();(output/'images').mkdir()
-            job=dict(id=run_id,kind=kind,limit=limit,retain_minutes=retain,notice=None,cameras=cameras,labels=labels,sources=sources,
+            job=dict(id=run_id,kind=kind,limit=limit,retain_minutes=retain,notice=None,routes=routes,cameras=cameras,labels=labels,sources=sources,
                 status='loading',processed=0,latest={},started=time.monotonic(),output=output,
                 stop=threading.Event(),pause=threading.Event(),controls=[],pose=bool(spec.get('pose',True)),rotation=mode,timing_note=note,
                 performance=performance,output_ticks=deque(maxlen=600),recent_timings=deque(maxlen=30),
@@ -242,6 +244,18 @@ class Studio:
             job['status']='paused' if paused else 'running'
             job['controls'].append(dict(action=job['status'],received_at_s=time.time(),processed=job['processed']))
             return dict(status=job['status'])
+
+    def _routes(self,cameras):
+        """Site walking routes from config/camera_routes.json, if the owner wrote one.
+
+        Only used when every camera of the session appears in the file, because
+        with routes on, cameras without a route between them are never linked."""
+        path=self.root/'config'/'camera_routes.json'
+        if not path.is_file():return None
+        routes=routes_from_json(json.loads(path.read_text(encoding='utf-8')))
+        named={camera for pair in routes for camera in pair}
+        if not set(cameras)<=named:return None
+        return {pair:route for pair,route in routes.items() if set(pair)<=set(cameras)}
 
     def _active_session(self):
         return self.job['id'] if self.job and self.job['status'] in ACTIVE else None
@@ -386,7 +400,7 @@ class Studio:
         if job['pose'] and job['performance']=='balanced':
             from .pose_schedule import ScheduledPose
             pose=ScheduledPose(pose,interval_s=.5,max_people=2)
-        identity=SharedIdentity(allow_overlap=True)
+        identity=SharedIdentity(allow_overlap=True,routes=job['routes'])
         if self.tracker=='legacy':
             from .legacy_guard import LegacyIdentityGuard
             trackers={c:LegacyIdentityGuard(log_dir=job['output']/'cognitive_logs') for c in job['cameras']}
@@ -407,6 +421,7 @@ class Studio:
                     frame=replace(frame,width=image.shape[1],height=image.shape[0])
                 yield frame,image
         run_config=dict(kind=job['kind'],cameras=job['cameras'],labels=job['labels'],max_frames=job['limit'],retain_minutes=job['retain_minutes'],
+            camera_routes=sorted(map(list,job['routes'])) if job['routes'] is not None else None,
             detector=detector.provenance,pose=pose.provenance,reid=appearance.provenance,
             timing_note=job['timing_note'],max_source_side=1280,live_capture_policy='latest frame per view',
             replay_policy='no observation dropping',cpu_gpu_overlap=self.pose_device=='cpu',retail_alerts=False,
@@ -627,6 +642,9 @@ def main():
     parser.add_argument('--tracker',choices=('motion','legacy'),default='motion',help='legacy keeps the original phantom/warm-memory engine')
     parser.add_argument('--no-reid-graph',action='store_true',help='Use original OSNet execution for comparison/troubleshooting')
     parser.add_argument('--root',type=Path,default=Path(__file__).resolve().parents[1]);args=parser.parse_args()
+    # A native crash (one was seen inside OpenCV) otherwise leaves no trace of where it happened.
+    import faulthandler
+    (args.root/'runs').mkdir(exist_ok=True);faulthandler.enable(file=(args.root/'runs'/'portal-crash.log').open('a',encoding='utf-8'))
     pose_device='cpu'
     if args.pose_device=='cuda':
         from .gpu_runtime import activate

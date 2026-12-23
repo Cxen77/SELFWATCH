@@ -67,6 +67,19 @@ landmarks when enabled. They do not keep identity-audit diagnostics; use the
 frame limit for research evidence. A session stops itself and saves when less
 than 2 GB of disk space is left. If analysis fails, the recorded part is saved.
 
+## Cameras that do not see the same area
+
+Create `config/camera_routes.json` to tell the portal how people walk between
+cameras. Times are in seconds. Camera names are the ones the portal shows, such as
+`camera-0`. The file is used only when every camera of the live session is listed.
+
+```json
+[{"source": "camera-0", "destination": "camera-1", "typical_s": 10, "spread_s": 2, "min_s": 5, "max_s": 20}]
+```
+
+With routes on, a person leaving one camera is linked on another only along a
+listed route within its time range. List both directions if people walk both ways.
+
 ## Clearing old sessions
 
 Open **Saved sessions and storage** in the source panel. It lists each session's

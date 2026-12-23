@@ -154,6 +154,17 @@ class SessionHttpTests(unittest.TestCase):
         self.assertEqual((response.status, response.getheader("Connection")), (403, "close"))
         connection.close()
 
+    def test_site_routes_apply_only_when_every_camera_is_listed(self):
+        (self.root/"config").mkdir()
+        (self.root/"config/camera_routes.json").write_text(json.dumps([dict(source="A", destination="B", typical_s=10.,
+            spread_s=1., min_s=6., max_s=14.)]), encoding="utf-8")
+        self.studio.start(dict(kind="browser", cameras=["A", "B"]))
+        self.assertEqual(list(self.studio.job["routes"]), [("A", "B")])
+        self.studio.stop()
+        self.studio.future.result(timeout=2)
+        self.studio.start(dict(kind="browser", cameras=["A", "C"]))
+        self.assertIsNone(self.studio.job["routes"])
+
     def test_window_is_live_only_and_replaces_the_frame_limit(self):
         for spec in (dict(kind="sample", retain_minutes=10), dict(kind="browser", cameras=["A"], retain_minutes=7),
                      dict(kind="browser", cameras=["A"], retain_minutes=True)):

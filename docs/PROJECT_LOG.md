@@ -4,7 +4,7 @@
 
 **Current stage: 4**
 
-**Status summary:** E34 added route-based matching for cameras that do not overlap, two-cue take/put-back evidence, correctable custody and till reconciliation; all are tested in code and simulation only and are not connected to the live portal. E33 made live sessions continuous. E32 replaced the live camera-local tracker with a two-stage motion tracker (MOT17-09 ID switches 122 to 39, IDF1 55.0% to 64.6%) and removed the portal display cap. Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), Stage 4 `TransitMemory` route transition windows + global bipartite matching, and Stage 5–7 `CustodyTracker` / `VisitJournal` / `VisitEngine` pipeline wiring (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/visit_engine.py`, `selfwatch_v2/pipeline.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
+**Status summary:** E35 confirmed continuous live mode holds 30-40 FPS on an idle GPU, showed the live ReID schedule costs at most about 3 IDF1 points with the motion tracker, kept OSNet as the live ReID model on speed, and added optional camera routes to the live identity system. E34 added route-based matching for cameras that do not overlap, two-cue take/put-back evidence, correctable custody and till reconciliation; all are tested in code and simulation only and are not connected to the live portal. E33 made live sessions continuous. E32 replaced the live camera-local tracker with a two-stage motion tracker (MOT17-09 ID switches 122 to 39, IDF1 55.0% to 64.6%) and removed the portal display cap. Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), Stage 4 `TransitMemory` route transition windows + global bipartite matching, and Stage 5–7 `CustodyTracker` / `VisitJournal` / `VisitEngine` pipeline wiring (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/visit_engine.py`, `selfwatch_v2/pipeline.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
 
 This is the living record for the project. Update its checkboxes, stage table
 and experiment notes after work is verified. Mark a stage complete only when
@@ -1616,4 +1616,60 @@ Evidence: `runs/handoff-simulation-v1.json`, `runs/handoff-simulation-crowded-v1
 ```powershell
 python -m scripts.simulate_handoffs --output runs/handoff-simulation-repeat.json
 python -m scripts.simulate_handoffs --crowded --output runs/handoff-simulation-crowded-repeat.json
+```
+
+### E35: GPU checks, ReID schedule test and live camera routes, 24 December 2026
+
+Goal: finish the checks that waited for a free GPU and the remaining roadmap
+steps that need no new footage.
+
+**Continuous live mode (open items from E33).** Three simulated 15 FPS cameras,
+one-minute window, 150 s, GPU otherwise idle: 28-42 FPS throughout, pictures level
+at about 2,000-2,150, database at 13.3 MB, portal memory flat at about 1,975 MiB,
+no failed requests, 63 sockets in TIME_WAIT afterwards against 6,797 before
+connection reuse. The E33 slowdown is therefore attributed to GPU contention. One
+viewer gap of 2.1 s occurred and is unexplained. The OpenCV crash did not recur
+and could not be reproduced with 32,000 concurrent decode/write calls; its cause
+remains unknown. The portal now writes native crash traces to `runs/portal-crash.log`.
+
+**ReID schedule (Phase 0 controlled test).** Same cached detections, live tracker,
+only the embeddings supplied differ. IDF1 / ID switches:
+
+| Sequence, rate | Every frame | Live schedule (0.5 s) | Faster schedule (0.2 s) | No ReID |
+|---|---:|---:|---:|---:|
+| MOT17-02, 30 FPS | 30.8% / 16 | 29.8% / 17 | 30.8% / 16 | 26.4% / 24 |
+| MOT17-02, 10 FPS | 30.4% / 8 | 30.1% / 12 | 30.1% / 12 | 28.0% / 18 |
+| MOT17-09, 30 FPS | 64.6% / 39 | 65.2% / 48 | 62.8% / 49 | 58.5% / 52 |
+| MOT17-09, 10 FPS | 68.7% / 22 | 65.7% / 28 | 66.8% / 27 | 61.3% / 38 |
+
+The live schedule used 13-36% of the embeddings and lost at most 3.0 IDF1 points.
+The 15-point gap in E22 belonged to the old tracker. The schedule is kept. Both
+sequences were used before, so this is a diagnostic.
+
+**ReID model speed.** RTX 4060 Laptop, FP16, eager, median per call for 1-16 crops:
+OSNet 15.5-20.4 ms and 95 MiB; SOLIDER-S 47-102 ms and 458 MiB. SOLIDER-S does not
+fit a 24 ms frame budget and stays an offline option. TensorRT was not tried.
+
+**Crossing repair (Phase 0).** `motion_crossing` remembers two people's appearance
+when their boxes overlap and swaps their IDs back on clear votes afterwards. A
+constructed swap is repaired in the unit test. On MOT17-02 it made zero swaps and
+changed no score, so it is not the live default and was not run on MOT17-09.
+
+**Camera routes in the live system.** `SharedIdentity(routes=...)` restricts links
+between separate cameras to listed routes and walking times; route evidence can
+only lower a score. The portal reads `config/camera_routes.json` when every camera
+of a live session is listed in it. Without the file nothing changes. Checked by
+unit tests and a 25 s live run at 40.7 FPS; no real multi-camera accuracy measured.
+
+Still open and blocked on data or the owner: Gate C (needs a non-overlapping
+benchmark or own recording), detector fine-tuning (needs overhead frames), product
+detection for custody, store commissioning, Stages 8-11.
+
+Evidence: `runs/live-soak-v4.json`, `runs/reid-schedule-v1/results.json`,
+`runs/reid-latency-v1.json`, `runs/crossing-dev-v1/results.json`.
+
+```powershell
+python -m scripts.check_live_soak --seconds 150 --output runs/live-soak-repeat.json
+python -m scripts.compare_reid_schedule --output runs/reid-schedule-repeat
+python -m scripts.compare_reid_schedule --policies motion_birth40 motion_crossing --output runs/crossing-repeat
 ```

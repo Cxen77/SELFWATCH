@@ -12,7 +12,7 @@ import time
 import numpy as np
 
 LEGACY_CASES=('clean_memory','strict_margin','clean_margin')
-MOTION_CASES=('motion','motion_appearance','motion_recovery','motion_full','motion_birth40','motion_birth30')
+MOTION_CASES=('motion','motion_appearance','motion_recovery','motion_full','motion_birth40','motion_birth30','motion_crossing')
 
 
 def digest(path):return sha256(Path(path).read_bytes()).hexdigest()

@@ -8,11 +8,16 @@ groups solely because their mean embeddings are similar.
 import numpy as np
 from multicam.global_registry import GlobalMultiCameraIdentityManager
 from memory.cognitive import CognitiveMemory
+from .route_memory import route_evidence
 
 
 class SharedIdentity:
     def __init__(self, similarity=.78, margin=.06, confirmations=2,
-                 active_ttl_s=2., memory_ttl_s=300., allow_overlap=False, max_identities=200):
+                 active_ttl_s=2., memory_ttl_s=300., allow_overlap=False, max_identities=200,
+                 routes=None, route_weight=.03):
+        """``routes`` ({(from, to): Route}) is for cameras that do not share a view. When given,
+        a person who left one camera can be linked on another only along a listed route
+        within its walking time. Route evidence can lower a score, never raise it."""
         if not -1<=similarity<=1 or not 0<=margin<=2 or confirmations<1 or min(active_ttl_s,memory_ttl_s)<=0 or max_identities<1:
             raise ValueError("Invalid identity association policy")
         self.now = float("-inf")
@@ -26,6 +31,7 @@ class SharedIdentity:
         self.reciprocal = {}
         self.epochs = {}
         self.held, self.protections, self.lifecycle_events = {}, {}, []
+        self.routes, self.route_weight, self.born = routes, route_weight, {}
 
     def _canonical(self, gid):
         while gid in self.aliases:
@@ -79,8 +85,9 @@ class SharedIdentity:
                 del self.seen[key]
                 self.pending.pop(key,None)
         self.epochs[camera] = epoch
+        self.born = {key:value for key,value in self.born.items() if key in self.seen}
 
-    def _candidates(self, vector, camera, own):
+    def _candidates(self, vector, camera, own, born=None):
         candidates = []
         for gid,last in self.identities.items():
             if gid==own or gid in self.aliases or self.now-last>self.memory_ttl:
@@ -93,6 +100,15 @@ class SharedIdentity:
                 continue
             if members and not self.allow_overlap:
                 continue
+            penalty=0.
+            if self.routes is not None and not members:
+                source=self.registry.get_memory_entry(gid).last_seen_camera
+                if source is not None and source!=camera:
+                    route=self.routes.get((source,camera))
+                    evidence=route_evidence(route,born-last) if route else None
+                    if evidence is None:
+                        continue
+                    penalty=self.route_weight*evidence
             gallery=[]
             for memory in self.views.values():
                 record=memory.get_identity_embeddings(gid)
@@ -100,7 +116,7 @@ class SharedIdentity:
                     gallery.extend([record["stable"],record["recent"],record["best_quality"],*record["gallery"]])
             if gallery:
                 score=max(float(np.dot(vector,prototype)) for prototype in gallery)
-                candidates.append(dict(global_id=gid, cosine=score))
+                candidates.append(dict(global_id=gid, cosine=score+penalty))
         return sorted(candidates,key=lambda c:(-c["cosine"],c["global_id"]))[:3]
 
     def update(self, frame, tracks, embeddings, instances):
@@ -143,6 +159,7 @@ class SharedIdentity:
                 own=self.registry.register_local_track(frame.camera_id,token)
                 self.identities[own]=self.now
             self.seen[key]=self.now
+            self.born.setdefault(key,self.now)
             vector=embeddings.get(track["instance_index"])
             status="existing_link" if own in self.established or len(self.registry.get_local_tracks(own))>1 else "local_visit"
             if recovered:
@@ -155,7 +172,7 @@ class SharedIdentity:
                 if vector.ndim!=1 or not np.isfinite(vector).all() or norm<1e-8:
                     raise ValueError("Identity embeddings must be finite nonzero vectors")
                 vector=vector/norm
-                candidates=self._candidates(vector,frame.camera_id,own)
+                candidates=self._candidates(vector,frame.camera_id,own,self.born[key])
                 established=own in self.established or len(self.registry.get_local_tracks(own))>1
                 if candidates and not established:
                     best=candidates[0]
@@ -218,5 +235,6 @@ class SharedIdentity:
             links=self.events, policy=dict(similarity=self.threshold,margin=self.margin,
                 confirmations=self.confirmations,allow_overlap=self.allow_overlap,
                 reciprocal_window_s=3.,reciprocal_min_span_s=.15,
-                active_ttl_s=self.active_ttl,memory_ttl_s=self.memory_ttl,max_identities=self.max_identities),
+                active_ttl_s=self.active_ttl,memory_ttl_s=self.memory_ttl,max_identities=self.max_identities,
+                routes=sorted(map(list,self.routes)) if self.routes is not None else None),
             warning="Appearance-only experimental associations; no calibrated cross-view geometry or identity accuracy claim")

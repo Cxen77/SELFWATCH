@@ -67,6 +67,13 @@ class Owner:
     proposal: tuple = (None, 0)
 
 
+def route_evidence(route, gap_s):
+    """Log-evidence (never positive) that this walking time fits the route; None when impossible."""
+    if not route.min_s <= gap_s <= route.max_s:
+        return None
+    return -min(.5*((gap_s-route.typical_s)/route.spread_s)**2, 4.5)+math.log(route.share)
+
+
 def fit_routes(handoffs, *, min_count=5, min_spread_s=.5, entry_margin=0.):
     """Estimate routes from labelled handoffs (source, destination, left_s, arrived_s[, entry_xy]).
 
@@ -185,13 +192,12 @@ class RouteMemory:
         route = self.routes.get((source_key[0], key[0]))
         if route is None or source.feature is None:
             return None
-        gap = owner.born-source.seen
-        if not route.min_s <= gap <= route.max_s:
+        evidence = route_evidence(route, owner.born-source.seen)
+        if evidence is None:
             return None
         cosine = float(source.feature @ feature)
         if cosine < self.policy.cosine:
             return None
-        evidence = -min(.5*((gap-route.typical_s)/route.spread_s)**2, 4.5)+math.log(route.share)
         score = cosine+self.policy.route_weight*evidence
         if route.entry_box and owner.entry is not None:
             x1, y1, x2, y2 = route.entry_box
