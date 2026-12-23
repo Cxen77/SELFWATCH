@@ -93,7 +93,7 @@ flowchart LR
   decide hard cases, which keeps it fast.
 - **Shared identity.** One component owns every global ID. It links tracks across
   cameras by appearance, and can be limited to real walking routes and travel times
-  through `config/camera_routes.json`.
+  through an optional `config/camera_routes.json` file that you create.
 - **Custody ledger.** Takes, put-backs, till scans and exits are stored as evidence
   per camera track. If an identity is corrected later, ownership is recomputed from
   the evidence rather than patched.
@@ -140,7 +140,6 @@ Simulated results check the rules, not what cameras see in a real shop.
 | `scripts/` | Start scripts, benchmarks, simulations and checks |
 | `tests_v2/` | Unit tests for the current system |
 | `docs/` | Project log, plans, studies and frozen protocols |
-| `config/` | Optional site files such as camera routes |
 | Other top-level folders | The original engine, kept for comparison |
 
 `runs/`, `weights/` and `datasets/` are not stored in git.
