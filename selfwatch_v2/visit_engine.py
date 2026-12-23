@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import math
 
 from selfwatch_v2.custody import CustodyEvidence, CustodyState, CustodyTracker
+from selfwatch_v2.custody_ledger import LedgerEvent
+from selfwatch_v2.interaction import InteractionDetector
 from selfwatch_v2.visit_journal import EventKind, VisitEvent, VisitJournal
 
 
@@ -93,7 +95,15 @@ class VisitEngine:
         reach_radius_px=65.0,
         checkout_zones=None,
         exit_zones=None,
+        interactions=None,
+        single_frame_pickup=False,
+        ledger=None,
     ):
+        """``single_frame_pickup`` restores the original one-frame wrist rule for comparison.
+
+        ``ledger`` receives the evidence per camera track, so custody can be
+        recomputed when an identity is corrected.
+        """
         if blind_spot_half_life_s <= 0 or reach_radius_px < 0:
             raise ValueError("Positive blind_spot_half_life_s and non-negative reach_radius_px required")
         self.journal = journal or VisitJournal()
@@ -105,7 +115,17 @@ class VisitEngine:
         self.checkout_zones = checkout_zones or {}
         self.exit_zones = exit_zones or {}
         self.entities: dict[int, WorldEntity] = {}
+        self.interactions = None if single_frame_pickup else interactions or InteractionDetector()
+        self.ledger, self.pruned_at = ledger, -math.inf
         self.now = -math.inf
+
+    def _log(self, kind, frame, track, item_id=None, register=None, at_s=None):
+        if self.ledger is None or track is None:
+            return
+        key = frame.camera_id, frame.stream_epoch, track["local_id"]
+        self.ledger.assign(key, track["global_id"], frame.captured_at_s)
+        at_s = frame.captured_at_s if at_s is None else at_s
+        self.ledger.add(LedgerEvent(f"{frame.observation_id}:{kind}:{item_id}", kind, at_s, key, item_id, register))
 
     def revise_identity(self, old_global_id, new_global_id, timestamp_s, camera_id, reason="appearance_link"):
         """Migrate world entity and active custody ownership on ID revision."""
@@ -115,6 +135,8 @@ class VisitEngine:
         for record in self.custody.items.values():
             if record.person_id == old_key:
                 record.person_id = new_key
+        if self.interactions:
+            self.interactions.rename(old_global_id, new_global_id)
         old_entity = self.entities.pop(old_global_id, None)
         if old_entity is not None and new_global_id not in self.entities:
             self.entities[new_global_id] = WorldEntity(
@@ -189,6 +211,8 @@ class VisitEngine:
             all_person_boxes.append(inst.box_xyxy)
             if gid is not None:
                 active_actors.append((gid, track, inst))
+                if self.ledger is not None:
+                    self.ledger.assign((cam, frame.stream_epoch, track["local_id"]), gid, now)
 
         seen_gids = set()
         exited_gids = set()
@@ -219,11 +243,13 @@ class VisitEngine:
                 entity.last_seen_s = now
                 entity.last_confidence = 1.0
 
-            if _in_any_zone(entity.floor_xy_m, self.checkout_zones) is not None:
+            register = _in_any_zone(entity.floor_xy_m, self.checkout_zones)
+            if register is not None:
                 for record in self.custody.items.values():
                     if record.person_id == str(gid) and record.state in (CustodyState.OBSERVED, CustodyState.INFERRED):
                         ev = CustodyEvidence(cam, now, "geometry", confidence=1.0)
                         if self.custody.observe_checkout(record.item_id, ev) is not None:
+                            self._log("checkout", frame, track, record.item_id, str(register))
                             self.journal.record(VisitEvent(
                                 EventKind.CHECKOUT_ZONE, now, cam,
                                 global_id=gid, floor_xy_m=entity.floor_xy_m, item_id=record.item_id))
@@ -236,12 +262,16 @@ class VisitEngine:
                         global_id=gid, floor_xy_m=entity.floor_xy_m,
                         item_id=record.item_id, details={"state": "unresolved"}))
                 self.journal.record_exit(gid, now, cam, floor_xy_m=entity.floor_xy_m)
+                self._log("exit", frame, track)
                 self.entities.pop(gid, None)
                 exited_gids.add(gid)
 
         # Stage 5 pose-reach pickup detection with bystander occlusion suppression.
         visible_items = set()
-        if item_tracks:
+        if item_tracks and self.interactions:
+            visible_items = {item["item_id"] for item in item_tracks}
+            self._interact(frame, active_actors, all_person_boxes, exited_gids, item_tracks)
+        elif item_tracks:
             unoccluded_reaches = [
                 (gid, _hand_reach_points(inst), inst.keypoints_xyc is not None)
                 for gid, _track, inst in active_actors
@@ -263,6 +293,7 @@ class VisitEngine:
                     self.custody.observe_pickup(item_id, str(gid), ev)
                     self.journal.record_pickup(gid, item_id, now, cam)
 
+        if item_tracks:
             # Decay items previously observed in this camera if now occluded.
             for record in self.custody.items.values():
                 if record.item_id not in visible_items and record.state == CustodyState.OBSERVED:
@@ -280,9 +311,45 @@ class VisitEngine:
             if entity.global_id not in seen_gids:
                 dt = max(0.0, now - entity.last_seen_s)
                 entity.last_confidence = math.exp(-dt / self.blind_spot_half_life_s)
+        if self.ledger is not None and now - self.pruned_at >= 60:
+            self.ledger.prune(now)
+            self.pruned_at = now
         self.custody.tick(now)
         self.journal.tick(now)
         return self.snapshot()
+
+    def _interact(self, frame, actors, boxes, exited, item_tracks):
+        now, cam = frame.captured_at_s, frame.camera_id
+        people = {gid: inst for gid, _, inst in actors if gid not in exited
+                  and not _actor_bystander_occluded(inst.box_xyxy, boxes, self.bystander_iou)}
+        tracks = {gid: track for gid, track, _ in actors}
+        for event in self.interactions.update(cam, now, people, item_tracks):
+            item_id, gid = event["item_id"], event["person"]
+            record = self.custody.items.get(item_id)
+            if record is not None and record.state in (CustodyState.SETTLED, CustodyState.UNRESOLVED):
+                continue  # that visit is closed for this item
+            ev = CustodyEvidence(cam, now, "pose", confidence=0.9)
+            if event["kind"] == "return":
+                if self.custody.observe_return(item_id, ev) is not None:
+                    self.journal.record_putback(gid, item_id, now, cam)
+                # The returning person may already be out of view; any visible track is not evidence.
+                holder = tracks.get(gid) or self._holder_track(item_id)
+                if isinstance(holder, tuple):
+                    self.ledger.add(LedgerEvent(f"{frame.observation_id}:return:{item_id}", "return", now, holder, item_id))
+                else:
+                    self._log("return", frame, holder, item_id)
+                continue
+            if event["kind"] == "transfer" and event["previous"] in self.journal.active:
+                self.journal.active[event["previous"]].items_carried.discard(item_id)
+            self.custody.observe_pickup(item_id, str(gid), ev)
+            self.journal.record_pickup(gid, item_id, now, cam)
+            self._log(event["kind"], frame, tracks[gid], item_id)
+
+    def _holder_track(self, item_id):
+        """Track key of the last recorded take, so a return stays tied to real evidence."""
+        ids = self.ledger.by_item.get(item_id, ()) if self.ledger is not None else ()
+        takes = [self.ledger.events[e] for e in ids if self.ledger.events[e].kind in ("take", "transfer")]
+        return max(takes, key=lambda e: e.at_s).track if takes else None
 
     def snapshot(self):
         return dict(

@@ -38,7 +38,9 @@ def commit_identity(observation,image,tracker,tracks,embeddings,identity):
     return tracks,timings
 
 
-def process(stream, detector, pose, trackers, appearance, identity, parallel=True, visit_engine=None):
+def process(stream, detector, pose, trackers, appearance, identity, parallel=True, visit_engine=None, item_source=None, floor_source=None):
+    """``item_source(observation)`` returns tracked items and ``floor_source(observation, tracks)``
+    returns {local_id: (x_m, y_m)}. Both only feed the optional visit engine."""
     pending=deque()
     executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="selfwatch-cpu-pose") if parallel else None
     seen_identity_events=0
@@ -70,7 +72,7 @@ def process(stream, detector, pose, trackers, appearance, identity, parallel=Tru
             submitted=time.perf_counter()
             future=executor.submit(timed_pose,pose,observation,image,submitted) if executor else None
             payload=(future,None if future else timed_pose(pose,observation,image,submitted),
-                     image,tracks,diagnostics,timings,started,visit_engine,new_events)
+                     image,tracks,diagnostics,timings,started,visit_engine,new_events,item_source,floor_source)
             pending.append(payload)
             if len(pending)>=(2 if parallel else 1):
                 yield resolve(pending.popleft())
@@ -82,10 +84,12 @@ def process(stream, detector, pose, trackers, appearance, identity, parallel=Tru
 
 
 def resolve(payload):
-    future,result,image,tracks,diagnostics,timings,started,visit_engine,new_events=payload
+    future,result,image,tracks,diagnostics,timings,started,visit_engine,new_events,item_source,floor_source=payload
     observation,pose_times=future.result() if future else result
     timings.update(pose_times)
     if visit_engine is not None:
-        timings["visit_snapshot"]=visit_engine.step(observation,tracks,identity_events=new_events)
+        timings["visit_snapshot"]=visit_engine.step(observation,tracks,identity_events=new_events,
+            item_tracks=item_source(observation) if item_source else None,
+            floor_positions=floor_source(observation,tracks) if floor_source else None)
     timings["processing_age_ms"]=(time.perf_counter()-started)*1000
     return observation,image,tracks,diagnostics,timings

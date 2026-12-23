@@ -4,7 +4,7 @@
 
 **Current stage: 4**
 
-**Status summary:** E32 replaced the live camera-local tracker with a two-stage motion tracker (MOT17-09 ID switches 122 to 39, IDF1 55.0% to 64.6%) and removed the portal display cap. Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), Stage 4 `TransitMemory` route transition windows + global bipartite matching, and Stage 5–7 `CustodyTracker` / `VisitJournal` / `VisitEngine` pipeline wiring (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/visit_engine.py`, `selfwatch_v2/pipeline.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
+**Status summary:** E34 added route-based matching for cameras that do not overlap, two-cue take/put-back evidence, correctable custody and till reconciliation; all are tested in code and simulation only and are not connected to the live portal. E33 made live sessions continuous. E32 replaced the live camera-local tracker with a two-stage motion tracker (MOT17-09 ID switches 122 to 39, IDF1 55.0% to 64.6%) and removed the portal display cap. Root-cause audit proved `i.c.sens` `view1`/`view2` ground-truth IDs diverge after IDs 1–2 (`2/19` unoccluded Rank-1 across `OSNet-x1.0`, `OSNet-AIN`, and `SOLIDER-S`). Added `SOLIDER Swin-Small` ReID (`selfwatch_v2/solider.py`), cosine-gated EMA tracklet prototypes in `OverlapMemory` and `TransitMemory` (raising `WILDTRACK` Phase 4b holdout `1500–1615` verified overlap links to `10/10` at `pair_prec=0.9727`, `pair_cov=0.6820`, `IDF1=0.4616`), Stage 4 `TransitMemory` route transition windows + global bipartite matching, and Stage 5–7 `CustodyTracker` / `VisitJournal` / `VisitEngine` pipeline wiring (`selfwatch_v2/custody.py`, `selfwatch_v2/visit_journal.py`, `selfwatch_v2/visit_engine.py`, `selfwatch_v2/pipeline.py`). Gate C remains open pending a verified disjoint-camera benchmark; keep replay memory out of live alerts.
 
 This is the living record for the project. Update its checkboxes, stage table
 and experiment notes after work is verified. Mark a stage complete only when
@@ -40,9 +40,9 @@ table from this file.
 | 2 | Perception pilot | Done | Gate B passed for the declared two-view retail replay. Visibility, optional landmarks and scheduling evidence are in E23. |
 | 3 | Camera geometry | Done (reference rig) | Three public views and replay timing verified, with CPU floor projection, overlap topology, commissioning tools and simulated zones. E24 records error and remaining site measurements. |
 | 4 | Global identity memory | In progress | E25–E30 record frozen overlap tests, i.c.sens GT label audit, SOLIDER-S ReID + EMA prototypes (10/10 verified links on WILDTRACK Phase 4b). Gate C awaits a verified disjoint-camera handoff sequence. |
-| 5 | Item and interaction evidence | Not started | Needs supported products, causal take/put/transfer evidence and annotated interaction evaluation. |
-| 6 | Revisable custody | Not started | Needs event dependencies, candidate ownership, bounded retention and verified rollback/recompute after corrections. |
-| 7 | Exit / POS integration | Not started | Needs directional zones, simulated transactions and late/canceled/group-payment scenarios with evidence-backed review. |
+| 5 | Item and interaction evidence | In progress | E34 implements two-cue hand evidence. No product detector exists yet. Needs supported products, causal take/put/transfer evidence and annotated interaction evaluation. |
+| 6 | Revisable custody | In progress | E34 implements the event ledger, bounded retention and recompute after identity corrections. Candidate ownership and Gate D remain. |
+| 7 | Exit / POS integration | In progress | E34 implements reconciliation rules on hand-written cases. Needs directional zones, simulated transactions and late/canceled/group-payment scenarios with evidence-backed review. |
 | 8 | Targeted fine-tuning | Pilot trained, not promoted | Nine epochs completed; matched evaluation and transfer check retained. Significant errors and transfer failure prevent default integration. |
 | 9 | Depth / forecast extensions | Not started | Requires reliable geometry first, then causal depth/forecast baselines and measured incremental benefit. |
 | 10 | Research evaluation | Not started | Needs locked settings, independent complete labels, ablations, adverse slices and confidence intervals. |
@@ -125,17 +125,20 @@ table from this file.
 - [x] Compare immediate, confirmed, interval and revisable association with fixed perception.
 - [x] Measure local owner preservation and a dormant handoff candidate on fresh public sequences.
 - [x] Meet overlap pair precision and coverage targets on the second frozen three-camera test.
+- [x] Add wait, walking-time, entry-area and missed-camera evidence for non-overlapping views; check on simulated truth (E34).
 - [ ] Verify adequate cross-camera handoff coverage and recovery delay on independently labelled footage.
 - [ ] Pass Gate C with sufficient verified links and coverage on a fresh holdout.
 
 ### Stages 5–7 — interaction, custody and POS
 
 - [ ] Stage 5: define supported SKUs and unknown-product behavior; acquire suitable labels.
-- [ ] Stage 5: implement causal take/put/transfer evidence and cross-view event deduplication.
+- [x] Stage 5: implement causal take/put/transfer evidence and cross-view event deduplication (code tests only, E34).
 - [ ] Stage 5: evaluate interaction precision/recall on visible and occluded cases.
-- [ ] Stage 6: create an event ledger with source observations and dependency indexes.
-- [ ] Stage 6: maintain bounded alternative custody states and reversible corrections.
+- [x] Stage 6: create an event ledger with source observations and dependency indexes.
+- [x] Stage 6: recompute only affected items after an identity correction, with bounded retention.
+- [ ] Stage 6: maintain bounded alternative custody states.
 - [ ] Stage 6: test identity correction, returns and handoffs without duplicate events; pass Gate D.
+- [x] Stage 7: define the transaction schema and reconcile late, repeated, cancelled, reversed, partial and group payments and outages on hand-written cases.
 - [ ] Stage 7: create a POS simulator and transaction schema with completion, cancellation and reversal.
 - [ ] Stage 7: test late events, outages, partial/group baskets and directional exits.
 - [ ] Stage 7: evaluate an evidence-backed unresolved-exit review queue; pass Gate E.
@@ -1564,4 +1567,53 @@ Evidence: `runs/live-soak-v1.json`, `runs/live-soak-v2.json`.
 
 ```powershell
 python -m scripts.check_live_soak --seconds 125 --output runs/live-soak-repeat.json
+```
+
+### E34: Non-overlapping handoffs, interaction evidence and correctable custody, 24 December 2026
+
+Goal: build the roadmap steps that need neither a GPU nor new footage.
+
+- **Same ID across separate cameras (`selfwatch_v2/route_memory.py`).** A link
+  needs an allowed route, a plausible walking time measured from arrival, a clothing
+  match and a clear lead over other explanations, twice in a row. Otherwise the
+  track waits up to 5 s and then stays a separate person. Entry area and a missed
+  camera on the way count against a link. If the original owner is seen again,
+  the wrong link is undone from that point on. Routes are learned from labelled
+  handoffs. `TransitMemory` is unchanged. Its rule measured time from the current
+  frame, so a person who arrived impossibly early could be linked by standing still.
+- **Interaction (`selfwatch_v2/interaction.py`).** The one-frame 65 px wrist rule
+  is no longer the default. A take needs one person's hand at the item for 0.3 s and
+  the item displaced from where it rested. Two candidates or an unseen resting
+  place give no event.
+- **Custody (`selfwatch_v2/custody_ledger.py`).** Evidence is stored per camera
+  track. Correcting who a track is recomputes only the affected items.
+- **Till (`selfwatch_v2/pos.py`).** One paid unit explains one item. A till outage
+  gives "payment unknown". An item that skipped the till but matches a spare paid
+  unit is reported as a weak match.
+- `pipeline.process` can now pass item tracks and floor positions to the visit engine.
+
+Simulated store, three separate cameras. Rules were selected on 4 seeds; held-out
+scores use 12 others. Default policy values were fixed before either run.
+
+| Rule | Normal: found / correct links | Crowded, similar clothing: found / correct links |
+|---|---:|---:|
+| Previous rules with route windows | 97.0% / 93.4% | 62.3% / 89.4% |
+| New, appearance only | 99.1% / 98.7% | 80.7% / 92.5% |
+| New, with walking time | 99.1% / 98.5% | 86.7% / 92.0% |
+| New, default policy | 99.6% / 99.3% | 87.8% / 93.1% |
+
+**Limits.** People, clothing vectors and walking times are invented, and the
+simulator uses the same kind of timing the rules assume. These numbers are not
+real-camera accuracy and do not pass Gate C. Entry areas, missed cameras and
+tracker fragments are not in the simulation. The interaction, custody and till code
+has only been run on hand-written cases. The live portal still uses
+`SharedIdentity`. There is no product detector, so custody cannot run on real video.
+Custody still turns a hidden item to "unknown" after 5 s in `CustodyTracker`; the
+ledger keeps it as held.
+
+Evidence: `runs/handoff-simulation-v1.json`, `runs/handoff-simulation-crowded-v1.json`.
+
+```powershell
+python -m scripts.simulate_handoffs --output runs/handoff-simulation-repeat.json
+python -m scripts.simulate_handoffs --crowded --output runs/handoff-simulation-crowded-repeat.json
 ```

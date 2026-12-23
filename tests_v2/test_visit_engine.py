@@ -25,6 +25,7 @@ class VisitEngineTests(unittest.TestCase):
             checkout_zones={"pos1": (4.0, 4.0, 6.0, 6.0)},
             exit_zones={"door": (8.0, 8.0, 10.0, 10.0)},
             reach_radius_px=40.0,
+            single_frame_pickup=True,
         )
         actor = Instance((100, 100, 180, 300), 0.9, 0, "person", keypoints_xyc=_kpts_with_wrist(210, 170))
         item = {"item_id": "sku-42", "box_xyxy": (200, 150, 230, 180)}
@@ -54,7 +55,7 @@ class VisitEngineTests(unittest.TestCase):
         self.assertEqual(engine.snapshot()["review_queue"], [])
 
     def test_bystander_occlusion_suppresses_spurious_pickup(self):
-        engine = VisitEngine(bystander_iou=0.35, reach_radius_px=50.0)
+        engine = VisitEngine(bystander_iou=0.35, reach_radius_px=50.0, single_frame_pickup=True)
         actor = Instance((100, 100, 200, 300), 0.9, 0, "person", keypoints_xyc=_kpts_with_wrist(215, 165))
         # Foreground bystander strongly overlaps actor and extends lower (y2=340 > 300)
         bystander = Instance((110, 110, 210, 340), 0.9, 0, "person")
@@ -70,7 +71,7 @@ class VisitEngineTests(unittest.TestCase):
         self.assertEqual(snap["custody"], [])
 
     def test_identity_revision_migrates_custody_and_visit(self):
-        engine = VisitEngine(exit_zones={"door": (8.0, 8.0, 10.0, 10.0)}, reach_radius_px=50.0)
+        engine = VisitEngine(exit_zones={"door": (8.0, 8.0, 10.0, 10.0)}, reach_radius_px=50.0, single_frame_pickup=True)
         actor = Instance((100, 100, 180, 300), 0.9, 0, "person", keypoints_xyc=_kpts_with_wrist(210, 170))
         engine.step(
             _obs("cam0", 0, 1.0, [actor]),
