@@ -82,7 +82,7 @@ listed route within its time range. List both directions if people walk both way
 
 ## Clearing old sessions
 
-Open **Saved sessions and storage** in the source panel. It lists each session's
+Open **Saved sessions** in the left column. It lists each session's
 date and size. Tick sessions, or use **Select older than 7 days**, then press
 Delete twice. Deletion is permanent. The running session and sessions named in
 the project's documents or top-level `runs/*.json` results are locked. Uploaded

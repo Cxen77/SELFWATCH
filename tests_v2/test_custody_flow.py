@@ -4,6 +4,8 @@ import unittest
 from selfwatch_v2.contracts import FrameRef, Instance, Observation
 from selfwatch_v2.custody_ledger import CustodyLedger, LedgerEvent
 from selfwatch_v2.interaction import InteractionDetector, hands
+from selfwatch_v2.item_tracks import ItemTracks
+from selfwatch_v2.pos_simulator import simulate
 from selfwatch_v2.pos import Till, Transaction, review
 from selfwatch_v2.visit_engine import VisitEngine
 
@@ -54,7 +56,10 @@ class InteractionTests(unittest.TestCase):
     def test_two_hands_on_one_item_abstain_then_hand_over(self):
         d = InteractionDetector()
         away, one, two = {1: person((20, 100))}, person((380, 100)), person((420, 100), (60, 0))
-        self.assertEqual(self.play(d, 0., [(5, away, 200), (6, {1: one, 2: two}, 400)])[0], [])
+        events, now = self.play(d, 0., [(5, away, 200), (6, {1: one, 2: two}, 400)])
+        self.assertEqual([(e["kind"], e["person"], e["candidates"]) for e in events], [("take", None, (1, 2))])
+        events, _ = self.play(d, now, [(6, {2: two}, 400)])  # person 2 is left holding it
+        self.assertEqual([(e["kind"], e["person"]) for e in events], [("take", 2)])
         d = InteractionDetector()
         events, _ = self.play(d, 0., [(5, away, 200), (5, {1: one}, 400), (3, {1: one, 2: two}, 400), (8, {2: two}, 400)])
         self.assertEqual([(e["kind"], e["person"]) for e in events], [("take", 1), ("transfer", 2)])
@@ -106,6 +111,29 @@ class LedgerTests(unittest.TestCase):
             ledger.add(event("e1", "take", 2., A))
         ledger.add(event("e2", "return", 5., A))  # arrives after the exit, happened before it
         self.assertEqual(ledger.holdings["milk-1"].state, "returned")
+
+    def test_unclear_take_keeps_both_candidates_until_evidence_settles_it(self):
+        ledger = CustodyLedger()
+        ledger.assign(A, 1, 0.)
+        ledger.assign(B, 2, 0.)
+        ledger.add(LedgerEvent("e1", "take", 1., A, "milk-1", None, (B,)))
+        self.assertEqual((ledger.holdings["milk-1"].person, ledger.holdings["milk-1"].candidates), (None, (1, 2)))
+        ledger.add(event("x1", "exit", 5., A))
+        self.assertEqual(ledger.holdings["milk-1"].state, "held")  # the other candidate is still inside
+        ledger.add(event("x2", "exit", 8., B))
+        holding = ledger.holdings["milk-1"]
+        self.assertEqual((holding.state, holding.since_s, holding.candidates), ("exited", 8., (1, 2)))
+        self.assertEqual(review(ledger.holdings, {"milk-1": "milk"}, Till(), 500.)["milk-1"]["candidates"], (1, 2))
+        ledger.assign(B, 1, 9.)  # both tracks were one person after all
+        self.assertEqual((ledger.holdings["milk-1"].person, ledger.holdings["milk-1"].candidates), (1, ()))
+        other = CustodyLedger()
+        other.assign(A, 1, 0.)
+        other.assign(B, 2, 0.)
+        other.add(LedgerEvent("e1", "take", 1., A, "milk-1", None, (B,)))
+        other.add(event("c1", "checkout", 3., B, register="r1"))  # the one who pays settles it
+        self.assertEqual((other.holdings["milk-1"].person, other.holdings["milk-1"].candidates), (2, ()))
+        other.prune(10**6)
+        self.assertEqual(other.by_track, {})
 
     def test_retention_is_bounded(self):
         ledger = CustodyLedger(keep_s=100., max_events=10)
@@ -192,6 +220,35 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(review(ledger.holdings, {"milk-1": "milk"}, Till(), 100.)["milk-1"]["status"], "needs_review")
         ledger.assign(("a", "e", 1), 8, 7.)
         self.assertEqual(ledger.holdings["milk-1"].person, 8)
+
+
+class ItemAndSimulationTests(unittest.TestCase):
+    def test_objects_keep_their_name_while_moving_and_people_are_ignored(self):
+        follow = ItemTracks()
+        def look(at, *things):
+            frame = FrameRef("a", "e", int(at*10), at, at, 640, 480, "test")
+            return follow(Observation(frame, tuple(Instance(box, .8, 0, label) for label, box in things), "m", "detect", 1.))
+        first = look(0., ("bottle", (10, 10, 30, 50)), ("person", (0, 0, 100, 300)), ("cup", (200, 10, 220, 30)))
+        self.assertEqual([i["label"] for i in first], ["bottle", "cup"])
+        moved = look(.1, ("bottle", (30, 15, 50, 55)), ("cup", (200, 10, 220, 30)))
+        self.assertEqual([i["item_id"] for i in moved], [i["item_id"] for i in first])
+        self.assertEqual(look(.2, ("cup", (200, 10, 220, 30)))[0]["item_id"], first[1]["item_id"])
+        again = look(5., ("bottle", (30, 15, 50, 55)))  # gone too long: a new name
+        self.assertNotEqual(again[0]["item_id"], first[0]["item_id"])
+
+    def test_simulated_day_is_explained_except_for_the_known_blind_spots(self):
+        result = simulate(7)
+        cases = result["by_case"]
+        for kind in ("pay", "group", "repay", "late", "unseen_take", "partial"):
+            self.assertEqual(set(cases[kind]), {"paid"}, kind)
+        self.assertLessEqual(set(cases["cancel"]), {"needs_review", "payment_unknown"})
+        self.assertEqual(set(cases["put_back"]), {"None"})
+        self.assertEqual(set(cases["outage"]), {"payment_unknown"})
+        self.assertLessEqual(set(cases.get("unpaid", {})), {"needs_review", "payment_unknown"})
+        self.assertGreater(result["late_corrections"], 0)
+        # Walking past the till is caught unless a spare paid unit or a till outage hides it.
+        self.assertLessEqual(set(cases["walkout"]), {"needs_review", "paid_weak_match", "payment_unknown"})
+        self.assertGreater(cases["walkout"]["needs_review"], sum(cases["walkout"].values())*.7)
 
 
 if __name__ == "__main__":

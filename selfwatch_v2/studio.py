@@ -135,14 +135,14 @@ class Studio:
             fps=dict(total=rate(times),per_camera={camera:rate([t for c,t in recent if c==camera]) for camera in j['cameras']},
                 meaning='Processed observations per second over recent output intervals, up to 5 seconds; not display redraw FPS')
             stages={key:round(sum(r.get(key,0.) for r in j['recent_timings'])/len(j['recent_timings']),1)
-                    for key in ('detector_ms','pose_ms','reid_ms','cognitive_engine_ms','association_ms','persistence_ms','publish_ms') } if j['recent_timings'] else {}
+                    for key in ('detector_ms','pose_ms','reid_ms','cognitive_engine_ms','association_ms','custody_ms','persistence_ms','publish_ms') } if j['recent_timings'] else {}
             return dict(status=j['status'],run_id=j['id'],kind=j['kind'],processed=j['processed'],
                 limit=j['limit'],retain_minutes=j['retain_minutes'],notice=j['notice'],cameras=j['cameras'],latest=dict(j['latest']),error=j.get('error'),
                 elapsed_s=round(time.monotonic()-j['started'],1),uploads=list(self.uploads.values()),
                 dropped_live_frames=j['mailbox'].dropped if j.get('mailbox') else j.get('native_dropped',0),
                 review_url=f'/runs/{j["id"]}/' if j.get('saved_frames',0) else None,
                 cross_camera_links=j.get('links',0),mode_note=j['timing_note'],fps=fps,stage_mean_ms=stages,
-                performance_mode=j['performance'],detailed_pose=j['pose'],frame_age_ms=j.get('frame_age_ms'),pose_device=self.pose_device)
+                performance_mode=j['performance'],detailed_pose=j['pose'],custody=j.get('custody'),frame_age_ms=j.get('frame_age_ms'),pose_device=self.pose_device)
 
     def state_response(self,since=None):
         """Serialize each published revision once, shared by all open tabs."""
@@ -401,6 +401,16 @@ class Studio:
             from .pose_schedule import ScheduledPose
             pose=ScheduledPose(pose,interval_s=.5,max_people=2)
         identity=SharedIdentity(allow_overlap=True,routes=job['routes'])
+        visits=items=None
+        if job['pose']:
+            # Custody needs hand points. Items are everyday objects the detector already knows,
+            # and contact may be sampled only twice a second, so it must bridge longer gaps.
+            from .custody_ledger import CustodyLedger
+            from .interaction import InteractionDetector,InteractionPolicy
+            from .item_tracks import ItemTracks
+            from .visit_engine import VisitEngine
+            visits=VisitEngine(ledger=CustodyLedger(),interactions=InteractionDetector(InteractionPolicy(hold_s=.5,gap_s=.75)))
+            items=ItemTracks()
         if self.tracker=='legacy':
             from .legacy_guard import LegacyIdentityGuard
             trackers={c:LegacyIdentityGuard(log_dir=job['output']/'cognitive_logs') for c in job['cameras']}
@@ -435,10 +445,11 @@ class Studio:
         try:
             with ObservationStore(job['output']/'observations.sqlite') as store:
                 recording=Recording(job['output'],store,job['retain_minutes']*60 or None)
-                iterator=process(stream(),detector,pose,trackers,appearance,identity,parallel=self.pose_device=='cpu')
+                iterator=process(stream(),detector,pose,trackers,appearance,identity,parallel=self.pose_device=='cpu',visit_engine=visits,item_source=items)
                 for observation,image,tracks,diagnostics,timings in iterator:
                     persistence_started=time.perf_counter()
                     store.append(observation);filename=recording.next_image()
+                    visit=timings.pop('visit_snapshot',None)
                     if not cv2.imwrite(str(job['output']/filename),image,[cv2.IMWRITE_JPEG_QUALITY,85]):raise RuntimeError('Cannot save run image')
                     record=dict(observation.to_dict(),image=filename,tracks=tracks,appearance_diagnostics=diagnostics,
                         observation_id=observation.frame.observation_id,identity_memory=timings.pop('identity_memory',[]),
@@ -462,6 +473,7 @@ class Studio:
                     with self.lock:
                         job['latest'][observation.frame.camera_id]=latest;job['processed']=recording.count
                         job['links']=links
+                        if visit:job['custody']=dict(holdings=visit['holdings'],evidence=len(visits.ledger.events))
                         job['output_ticks'].append((observation.frame.camera_id,time.perf_counter()))
                         timings['publish_ms']=(time.perf_counter()-publish_started)*1000
                         job['recent_timings'].append(dict(timings))
@@ -479,7 +491,8 @@ class Studio:
                 identity_semantics='Experimental visual associations; no identity accuracy claim')
             recording.write_review(data);write_review_assets(job['output'])
             (job['output']/'summary.json').write_text(json.dumps(dict(frames=recording.count,saved_frames=saved,retain_minutes=job['retain_minutes'],notice=job['notice'],wall_seconds=time.perf_counter()-start,
-                accuracy='Not measured',cross_camera_links=job.get('links',0),retail_alerts=False),indent=2),encoding='utf-8')
+                accuracy='Not measured',cross_camera_links=job.get('links',0),retail_alerts=False,
+                custody=job.get('custody')),indent=2),encoding='utf-8')
             (job['output']/'controls.json').write_text(json.dumps(job['controls'],indent=2),encoding='utf-8')
         with self.lock:
             job['saved_frames']=saved

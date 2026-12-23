@@ -40,11 +40,11 @@ table from this file.
 | 2 | Perception pilot | Done | Gate B passed for the declared two-view retail replay. Visibility, optional landmarks and scheduling evidence are in E23. |
 | 3 | Camera geometry | Done (reference rig) | Three public views and replay timing verified, with CPU floor projection, overlap topology, commissioning tools and simulated zones. E24 records error and remaining site measurements. |
 | 4 | Global identity memory | In progress | E25–E30 record frozen overlap tests, i.c.sens GT label audit, SOLIDER-S ReID + EMA prototypes (10/10 verified links on WILDTRACK Phase 4b). Gate C awaits a verified disjoint-camera handoff sequence. |
-| 5 | Item and interaction evidence | In progress | E34 implements two-cue hand evidence. No product detector exists yet. Needs supported products, causal take/put/transfer evidence and annotated interaction evaluation. |
-| 6 | Revisable custody | In progress | E34 implements the event ledger, bounded retention and recompute after identity corrections. Candidate ownership and Gate D remain. |
-| 7 | Exit / POS integration | In progress | E34 implements reconciliation rules on hand-written cases. Needs directional zones, simulated transactions and late/canceled/group-payment scenarios with evidence-backed review. |
+| 5 | Item and interaction evidence | In progress | E34 implements two-cue hand evidence; E36 runs it in the portal on everyday objects from the general detector. No product detector exists yet. Needs supported products, causal take/put/transfer evidence and annotated interaction evaluation. |
+| 6 | Revisable custody | In progress | E34 implements the event ledger, bounded retention and recompute after identity corrections. E36 adds candidate owners. Gate D (annotated custody evaluation) remains. |
+| 7 | Exit / POS integration | In progress | E34 implements reconciliation rules; E36 checks them on simulated transactions with late, cancelled, group and partial payments. Needs directional zones and a real till feed. |
 | 8 | Targeted fine-tuning | Pilot trained, not promoted | Nine epochs completed; matched evaluation and transfer check retained. Significant errors and transfer failure prevent default integration. |
-| 9 | Depth / forecast extensions | Not started | Requires reliable geometry first, then causal depth/forecast baselines and measured incremental benefit. |
+| 9 | Depth / forecast extensions | Baseline only | E36 records the constant-velocity forecast baseline. Depth and any learned forecaster are not started. |
 | 10 | Research evaluation | Not started | Needs locked settings, independent complete labels, ablations, adverse slices and confidence intervals. |
 | 11 | Paper and release | Not started | Complete only when claims, novelty, limitations and reproducibility match retained experimental evidence. |
 
@@ -1672,4 +1672,85 @@ Evidence: `runs/live-soak-v4.json`, `runs/reid-schedule-v1/results.json`,
 python -m scripts.check_live_soak --seconds 150 --output runs/live-soak-repeat.json
 python -m scripts.compare_reid_schedule --output runs/reid-schedule-repeat
 python -m scripts.compare_reid_schedule --policies motion_birth40 motion_crossing --output runs/crossing-repeat
+```
+
+### E36: Payment simulation, candidate owners, custody in the portal and a rebuilt portal page, 24 December 2026
+
+Goal: finish the roadmap items that need no new footage, then rebuild the portal page.
+
+**Payment simulation (Stage 7).** `selfwatch_v2/pos_simulator.py` invents shopping
+days with known truth: normal, group and partial payments, walk-outs, cancelled and
+re-paid baskets, payments reported 15 minutes late, put-backs, items the cameras
+missed, one till outage, repeated and out-of-order messages. It exposed a real flaw:
+matching each item to any nearby paid unit let unpaid items use the next customer's
+payment. `review()` now groups items scanned together at one register into a till
+visit, matches each visit to one transaction that follows it (5 s clock allowance,
+300 s window), and only then matches units. 20 simulated days, 12,669 items:
+
+| Case | Result |
+|---|---|
+| Paid (normal, group, late, re-paid, partial, camera missed an item) | 9,517 of 9,517 paid |
+| Unpaid item in a partly paid basket | 294 review, 3 unknown (outage) of 297 |
+| Cancelled basket | 756 review, 11 unknown (outage) of 767 |
+| Put back | 655 of 655 not reported |
+| Till outage | 431 of 431 payment unknown |
+| Walked out without scanning | 766 review, 105 unknown (outage), **131 weak match** of 1,002 |
+
+902 items moved from review to paid when a late message arrived. The known blind
+spot: a walk-out is reported as a weak match when another customer paid for one more
+unit of the same product than the cameras saw within five minutes. A visit paid in
+two transactions is not handled. This checks bookkeeping only; the camera events
+are invented.
+
+**Candidate owners (Stage 6).** When two or three people keep a hand on an item and
+no one is clearly the holder, the take is recorded with all of them as candidates.
+The item counts as taken out only after every candidate has left; a later single
+holder or a checkout by one candidate settles it. Unit tests only.
+
+**Custody on video (Stage 5, basic).** `selfwatch_v2/item_tracks.py` follows the
+everyday objects the general detector knows (bottle, cup, bag, phone and similar).
+In Balanced and Detailed mode the portal feeds them, with hand points, through the
+visit engine and shows the holdings. It costs 0.1 ms per frame; Balanced ran at
+46 FPS on 300 frames of MOT17-09. No take was recorded on MOT17-09 or the retail
+sample: a take needs an object seen at rest and then moved under a hand, and neither
+clip shows that for a known object. So this proves the wiring, not detection quality.
+There are no till or exit zones in the portal, so only "in hand" and "put back" can
+appear.
+
+**Forecast baseline (Stage 9).** Median error in person heights when predicting
+0.5 / 1 / 2 s ahead from ground-truth tracks:
+
+| Sequence | Stay in place | Last-step speed | One-second speed |
+|---|---|---|---|
+| MOT17-02 | .049 / .093 / .181 | .035 / .072 / .155 | .026 / .051 / .114 |
+| MOT17-09 | .196 / .384 / .736 | .050 / .119 / .298 | .055 / .141 / .355 |
+
+Any learned forecaster must beat constant velocity, not "stay in place".
+
+**SOLIDER-S speed.** Dropping the mirrored copy halves the time: 24-29 ms against
+47-55 ms for 1-8 crops (OSNet: 15-20 ms). On 112 MOT17-09 crops of 14 people the
+nearest other crop was the same person 98.2% of the time against 99.1% with the
+mirror, a one-crop difference. TensorRT is not installed and was not tried. OSNet
+stays the live default; the unmirrored SOLIDER-S is a candidate that needs a
+cross-camera test.
+
+**Portal page.** `portal.html` and `portal.css` were rewritten: one top bar, source
+and settings on the left, cameras in the middle, results on the right. Flat
+surfaces, one accent colour, no gradients, shadows or animation. Removed controls
+that did nothing (avatar, bell, promo card, sidebar toggle) and numbers that were
+hard-coded. Added the "Items in hand" list and per-stage times in milliseconds on
+one shared scale. Checked in the browser at 1440 px and 590 px with a full
+re-analysis of the sample; no console errors.
+
+Checks: 252 v2 tests and 9/9 multi-camera tests pass.
+
+Evidence: `runs/checkout-simulation-v3.json`, `runs/custody-video-v1.json`,
+`runs/custody-video-detailed-v1.json`, `runs/forecast-baseline-v1.json`,
+`runs/solider-speed-v1.json`.
+
+```powershell
+python -m scripts.simulate_checkout --output runs/checkout-simulation-repeat.json
+python -m scripts.forecast_baseline --output runs/forecast-baseline-repeat.json
+python -m scripts.solider_speed --output runs/solider-speed-repeat.json
+python -m scripts.check_custody_video datasets/mot17-continuity-v1/MOT17-09-FRCNN.mp4 --output runs/custody-video-repeat.json
 ```

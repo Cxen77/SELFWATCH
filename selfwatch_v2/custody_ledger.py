@@ -19,6 +19,7 @@ class LedgerEvent:
     track: tuple              # camera, stream epoch, local ID
     item_id: str | None = None  # None only for exit
     register: str | None = None
+    alternates: tuple = ()      # other tracks that may equally have done it
 
     def __post_init__(self):
         if self.kind not in KINDS or not math.isfinite(self.at_s) or (self.item_id is None) != (self.kind == "exit"):
@@ -33,6 +34,8 @@ class Holding:
     since_s: float
     register: str | None = None
     evidence: tuple = ()
+    candidates: tuple = ()  # possible holders while person is None
+    till_s: float | None = None  # when it was presented at a till
 
 
 class CustodyLedger:
@@ -54,7 +57,7 @@ class CustodyLedger:
         exits = any(self.events[e].kind == "exit" for e in self.by_track.get(track, ()))
         touched = {self.events[e].item_id for e in self.by_track.get(track, ()) if self.events[e].item_id}
         if exits:  # an exit applies to whatever that person was holding
-            touched |= {item for item, h in self.holdings.items() if h.person in (old, person)}
+            touched |= {item for item, h in self.holdings.items() if {old, person} & {h.person, *h.candidates}}
         return self._recompute(touched)
 
     def add(self, event):
@@ -65,12 +68,14 @@ class CustodyLedger:
                 raise ValueError(f"Conflicting evidence for {event.event_id}")
             return {}
         self.events[event.event_id] = event
-        self.by_track.setdefault(event.track, []).append(event.event_id)
+        for track in (event.track, *event.alternates):
+            self.by_track.setdefault(track, []).append(event.event_id)
         if event.item_id:
             self.by_item.setdefault(event.item_id, []).append(event.event_id)
             return self._recompute({event.item_id})
         person = self.owners.get(event.track)
-        return self._recompute({i for i, h in self.holdings.items() if h.person == person} if person is not None else set())
+        return self._recompute({i for i, h in self.holdings.items() if person in (h.person, *h.candidates)}
+                               if person is not None else set())
 
     def _recompute(self, items):
         changes = {}
@@ -91,25 +96,38 @@ class CustodyLedger:
             person = self.owners.get(event.track)
             evidence = (*holding.evidence, event.event_id) if holding else (event.event_id,)
             if event.kind in ("take", "transfer"):
-                holding = Holding(item, person, "held", event.at_s, None, evidence)
+                people = sorted({self.owners.get(k) for k in (event.track, *event.alternates)}-{None})
+                # Several possible takers stay possible; nobody is picked.
+                holding = Holding(item, people[0] if len(people) == 1 else None, "held", event.at_s, None, evidence,
+                                  tuple(people) if len(people) > 1 else ())
             elif holding is None:
                 continue  # a return or checkout with no known take changes nothing
             elif event.kind == "return":
                 holding = Holding(item, None, "returned", event.at_s, None, evidence)
             elif holding.state != "returned":
-                holding = Holding(item, holding.person, "checkout", event.at_s, event.register, evidence)
+                settled = holding.person is not None or person in holding.candidates
+                holding = Holding(item, holding.person if holding.person is not None else person if settled else None,
+                                  "checkout", event.at_s, event.register, evidence, () if settled else holding.candidates,
+                                  event.at_s)
             until = rows[index+1].at_s if index+1 < len(rows) else math.inf
-            left = self._exit(holding.person, event.at_s, until) if holding.state in ("held", "checkout") else None
+            left = self._exit(holding, event.at_s, until) if holding.state in ("held", "checkout") else None
             if left:
-                holding = Holding(item, holding.person, "exited", left.at_s, holding.register, (*evidence, left.event_id))
+                holding = Holding(item, holding.person, "exited", left.at_s, holding.register, (*evidence, left.event_id),
+                                  holding.candidates, holding.till_s)
         return holding
 
-    def _exit(self, person, start, until):
-        if person is None:
-            return None
-        found = [e for e in self.events.values() if e.kind == "exit" and start <= e.at_s < until
-                 and self.owners.get(e.track) == person]
-        return min(found, key=lambda e: e.at_s, default=None)
+    def _exit(self, holding, start, until):
+        """The exit that takes the item out. With several candidates, only once all have left."""
+        people = (holding.person,) if holding.person is not None else holding.candidates
+        last = None
+        for person in people:
+            found = [e for e in self.events.values() if e.kind == "exit" and start <= e.at_s < until
+                     and self.owners.get(e.track) == person]
+            if not found:
+                return None
+            first = min(found, key=lambda e: e.at_s)
+            last = first if last is None or first.at_s > last.at_s else last
+        return last
 
     def prune(self, now):
         """Forget items whose evidence is entirely older than the retention limit."""
@@ -134,6 +152,7 @@ class CustodyLedger:
 
     def _drop(self, event_id):
         event = self.events.pop(event_id)
-        self.by_track[event.track].remove(event_id)
-        if not self.by_track[event.track]:
-            del self.by_track[event.track]
+        for track in (event.track, *event.alternates):
+            self.by_track[track].remove(event_id)
+            if not self.by_track[track]:
+                del self.by_track[track]

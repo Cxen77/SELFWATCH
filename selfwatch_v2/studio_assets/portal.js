@@ -4,8 +4,8 @@ const bodyEdges = [[0,1],[0,2],[1,3],[2,4],[5,6],[5,7],[7,9],[6,8],[8,10],[5,11]
 let token = '', state = {status: 'idle'}, stateRevision = '', sourceMode = 'sample', records = [], selectedUploads = new Set(), offsets = new Map(), nativeCameras = [], browserCameras = [], views = new Map();
 let playback = null, followingRun = null, loadedRun = null, loadingRun = null, polling = false, lastPollAt = 0, lastRosterAt = 0, starting = false, uploading = false, detecting = false, uploadsSignature = '';
 
-// Modern Professional Palette (Efferd Inspired - Crisp Blue, Cyan, Indigo, Emerald)
-const TRACK_PALETTE = ['#2563eb', '#0284c7', '#0d9488', '#4f46e5', '#059669', '#d97706'];
+// One colour per person; chosen to stay apart on video and to avoid green and purple.
+const TRACK_PALETTE = ['#2f6fd6', '#e07a1f', '#d63b3b', '#c9a227', '#1e9bb8', '#8a5a3c'];
 
 function notify(text, error = false) {
   const el = $('message');
@@ -383,7 +383,7 @@ async function startRun(override) {
       cameras: browserCameras.map(c => c.id),
       camera_indices: indices
     };
-    notify('Starting pipeline inference…');
+    notify('Starting…');
     const result = await api('/api/start', spec);
     stopPlayback();
     playback = null;
@@ -392,12 +392,13 @@ async function startRun(override) {
     views.clear();
     $('views').replaceChildren();
     $('people').replaceChildren();
+    renderCustody(null, spec.pose && spec.performance !== 'fast' ? 'Watching for hands on objects.' : 'Off in Tracking mode. Choose Balanced or Detailed in Settings.');
     if ($('full-review')) $('full-review').hidden = true;
     state = {...result, kind, status: 'loading', processed: 0};
     stateRevision = '';
     $('empty').hidden = false;
-    $('empty-title').textContent = 'Initializing inference…';
-    $('empty-detail').textContent = 'Warming up detection and whole-body models.';
+    $('empty-title').textContent = 'Starting…';
+    $('empty-detail').textContent = 'Loading the models. This takes a few seconds.';
     $('view-title').textContent = kind === 'sample' ? 'Paired Retail Demo' : (kind === 'videos' ? 'Video Analysis' : 'Live Camera Feeds');
     $('view-subtitle').textContent = spec.performance === 'fast' ? 'Tracking · IDs, ReID and shared memory' : spec.performance === 'balanced' ? 'Balanced · tracking and scheduled landmarks' : 'Detailed · whole-body pose and shared memory';
     $('frame-count').textContent = 'Processing frame 0';
@@ -433,7 +434,7 @@ function makeView(camera) {
   canvas.setAttribute('role', 'img');
   canvas.setAttribute('aria-label', 'Camera view ' + camera);
   const detail = document.createElement('p');
-  detail.textContent = 'Awaiting inference…';
+  detail.textContent = 'Waiting for the first frame…';
   panel.append(title, canvas, detail);
   $('views').append(panel);
   const view = {canvas, clock, detail, record: null, image: null, key: null};
@@ -443,7 +444,7 @@ function makeView(camera) {
   return view;
 }
 
-// ── Clean Modern Canvas Drawing (No Yellow Polka Dots, No Pink Dots, Clean Sleek Overlays) ──
+// ── Drawing on the camera picture ──
 function draw(view) {
   if (!view.image || !view.record) return;
   const c = view.canvas, f = view.record, ctx = c.getContext('2d');
@@ -457,7 +458,7 @@ function draw(view) {
   for (const [index, p] of f.instances.entries()) {
     const t = tracks.get(index);
     // Modern palette for bounding boxes:
-    const color = t?.global_id != null ? TRACK_PALETTE[t.global_id % TRACK_PALETTE.length] : '#0284c7';
+    const color = t?.global_id != null ? TRACK_PALETTE[t.global_id % TRACK_PALETTE.length] : '#c8c8c4';
     const b = p.box_xyxy;
 
     if ($('boxes').checked) {
@@ -466,7 +467,7 @@ function draw(view) {
       ctx.lineWidth = 2 * scale;
       ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
 
-      // 2. Modern Rounded Pill Label Tag (Charcoal background, white text)
+      // 2. Label on a dark tag
       ctx.font = `600 ${12 * scale}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
       const label = t?.global_id != null
         ? `Person ${t.global_id}${t.protection_state === 'FROZEN' ? ' · Locked' : ''}`
@@ -477,14 +478,8 @@ function draw(view) {
       const x = Math.max(0, Math.min(b[0], c.width - w));
       const y = Math.max(h, b[1]);
 
-      ctx.fillStyle = 'rgba(9, 9, 11, 0.9)';
-      if (ctx.roundRect) {
-        ctx.beginPath();
-        ctx.roundRect(x, y - h, w, h, 4 * scale);
-        ctx.fill();
-      } else {
-        ctx.fillRect(x, y - h, w, h);
-      }
+      ctx.fillStyle = 'rgba(17, 17, 16, 0.9)';
+      ctx.fillRect(x, y - h, w, h);
 
       ctx.fillStyle = '#ffffff';
       ctx.fillText(label, x + 6 * scale, y - 5 * scale);
@@ -535,18 +530,18 @@ function draw(view) {
       ctx.stroke();
     }
 
-    // Body Skeleton: Crisp Cyan Line & Clean White Dots (NOT neon green!)
+    // Body: white lines and points
     if ($('body').checked) {
-      bodyEdges.forEach(([a, b]) => edge(a, b, 'rgba(56, 189, 248, 0.75)', 1.8));
+      bodyEdges.forEach(([a, b]) => edge(a, b, 'rgba(255, 255, 255, 0.8)', 1.8));
       for (let i = 0; i < 23; i++) dot(i, '#ffffff', 2.0);
     }
 
-    // Face: Subtle Slate/White minimal points (NOT ugly yellow dots!)
+    // Face: faint points
     if ($('face').checked) {
       for (let i = 23; i < 91; i++) dot(i, 'rgba(226, 232, 240, 0.55)', 1.2);
     }
 
-    // Hands: Clean Sky Blue dots (NOT loud pink!)
+    // Hands: light blue, so they stand apart from the body
     if ($('hands').checked) {
       for (const start of [91, 112]) {
         for (let i = 0; i < 21; i++) dot(start + i, '#38bdf8', 1.5);
@@ -576,7 +571,7 @@ async function updateView(camera, record, base) {
   view.key = key;
   view.record = record;
   view.clock.textContent = `Frame ${record.frame.frame_index}`;
-  view.detail.textContent = `${(record.tracks || []).filter(t => !t.visual_suppressed).length} active track(s) · ${record.instances.filter(p => p.label.toLowerCase() === 'person').length} person detection(s)`;
+  view.detail.textContent = `${(record.tracks || []).filter(t => !t.visual_suppressed).length} tracked · ${record.instances.filter(p => p.label.toLowerCase() === 'person').length} people detected`;
 
   const url = new URL(record.image_url || record.image, base || location.origin);
   if (url.origin !== location.origin) {
@@ -601,7 +596,7 @@ async function updateView(camera, record, base) {
   }
 }
 
-// ── Person Memory Roster (Clean Minimalist Cards - NO PURPLE, NO SQUARED BADGES) ──
+// ── People list ──
 function renderMemory(frames) {
   if (!$('people')) return;
   $('people').replaceChildren();
@@ -620,13 +615,15 @@ function renderMemory(frames) {
     const isHeld = owners.every(o => !o.observed);
     item.dataset.held = isHeld ? 'true' : 'false';
 
-    const title = document.createElement('strong');
-    title.innerHTML = `<span>Person #${id}</span> <span style="font-size:10px;font-weight:500;padding:2px 7px;border-radius:9999px;background:${isHeld ? '#f1f5f9' : '#ecfdf5'};color:${isHeld ? '#64748b' : '#059669'}">${isHeld ? 'Held in Memory' : 'Active View'}</span>`;
+    const title = document.createElement('strong'), name = document.createElement('span'), seen = document.createElement('span');
+    name.textContent = `Person ${id}`;
+    seen.textContent = isHeld ? 'Out of view, remembered' : 'In view';
+    title.append(name, seen);
     item.append(title);
 
     for (const o of owners) {
       const line = document.createElement('p');
-      line.textContent = `${o.camera}: ${o.state}${o.observed ? ' (visible)' : ' (occluded)'}`;
+      line.textContent = `${o.camera}: ${String(o.state).toLowerCase()}${o.observed ? '' : ', hidden'}`;
       item.append(line);
     }
     $('people').append(item);
@@ -634,18 +631,43 @@ function renderMemory(frames) {
 
   if ($('memory-summary')) {
     $('memory-summary').textContent = people.size
-      ? `${people.size} shared person identit${people.size === 1 ? 'y' : 'ies'} in observations`
-      : 'No confirmed person identity in these observations';
+      ? `${people.size} ${people.size === 1 ? 'person' : 'people'} known in these frames`
+      : 'No confirmed person in these frames';
   }
   if (!people.size) {
     const empty = document.createElement('p');
     empty.className = 'hint';
-    empty.textContent = 'Detections are awaiting confidence threshold for identity custody.';
+    empty.textContent = 'A person gets a number once seen clearly for a moment.';
     $('people').append(empty);
   }
   if ($('kpi-identities')) {
     $('kpi-identities').textContent = people.size;
   }
+}
+
+// ── Items in hand ──
+function renderCustody(custody, note) {
+  if (!$('custody')) return;
+  const holdings = (custody?.holdings || []).slice().sort((a, b) => b.since_s - a.since_s).slice(0, 12);
+  const words = {held: 'In hand', returned: 'Put back', checkout: 'At till', exited: 'Left with it'};
+  $('custody').replaceChildren(...holdings.map(h => {
+    const row = document.createElement('article'), title = document.createElement('strong');
+    const name = document.createElement('span'), what = document.createElement('span'), who = document.createElement('p');
+    const unclear = h.person == null && h.candidates.length > 1;
+    row.className = 'holding';
+    row.dataset.unclear = String(unclear);
+    const [camera, label] = h.item_id.includes('/') ? h.item_id.split(/\/(.*)/) : ['', h.item_id];
+    name.textContent = label.charAt(0).toUpperCase() + label.slice(1);
+    what.textContent = words[h.state] || h.state;
+    who.textContent = (h.state === 'returned' ? 'Nobody' : unclear ? h.candidates.map(id => `Person ${id}`).join(' or ') + ' (not sure which)'
+      : h.person != null ? `Person ${h.person}` : 'Person not yet numbered') + (camera ? ` · ${camera}` : '');
+    title.append(name, what);
+    row.append(title, who);
+    return row;
+  }));
+  $('custody-summary').textContent = !custody ? note
+    : holdings.length ? 'Everyday objects only (bottle, bag, phone). A test of the method, not a product check.'
+    : 'No hand has stayed on a known object yet.';
 }
 
 function floorIndex(values, target, read = x => x) {
@@ -675,7 +697,7 @@ function displayPlayback(index) {
 
   renderMemory(shown);
   $('time').textContent = formatTime(target - playback.times[0]) + ' / ' + formatTime(playback.times.at(-1) - playback.times[0]);
-  $('frame-count').textContent = `Observation ${playback.index + 1} / ${playback.times.length}`;
+  $('frame-count').textContent = `Frame ${playback.index + 1} of ${playback.times.length}`;
   if ($('kpi-frames')) $('kpi-frames').textContent = (playback.index + 1).toLocaleString();
 }
 
@@ -764,7 +786,7 @@ function updateTransport() {
   }
   if ($('transport-note')) {
     $('transport-note').textContent = analysing
-      ? (state.status === 'paused' ? 'Analysis paused' : 'Processing observations…')
+      ? (state.status === 'paused' ? 'Paused' : 'Live')
       : 'Recorded playback';
   }
   if (analysing && $('time')) {
@@ -821,8 +843,8 @@ async function loadRecording(base, title, isDemo = false) {
   }
   if (isDemo) {
     $('fps-total').textContent = '—';
-    $('fps-label').textContent = 'Recorded';
-    $('stage-times').textContent = 'Recorded multi-view observations. Re-analyse to measure processing throughput.';
+    $('fps-label').textContent = 'Saved recording';
+    $('stage-times').textContent = 'Saved recording. Re-analyse to measure this computer.';
   }
   displayPlayback(0);
   updateTransport();
@@ -837,6 +859,7 @@ async function openDemo() {
   setMode('sample');
   followingRun = null;
   loadedRun = null;
+  renderCustody(null, 'Not recorded in the saved demo. Runs with Balanced or Detailed mode.');
   await loadRecording('/research/combined/', 'Paired Retail Demo', true);
 }
 
@@ -857,26 +880,27 @@ function telemetry() {
   const fps = state.fps?.total;
   const paused = state.status === 'paused';
   $('fps-total').textContent = paused ? '0' : (fps == null ? '—' : fps.toFixed(1));
-  $('fps-label').textContent = paused ? 'Paused' : (activeStates.has(state.status) ? 'Live throughput' : 'Recorded');
+  $('fps-label').textContent = paused ? 'Paused' : (activeStates.has(state.status) ? 'Frames analysed per second, all cameras' : 'Speed of the last run');
 
   const t = state.stage_mean_ms || {};
   if ($('stage-times')) {
     $('stage-times').textContent = state.processed
-      ? `Detector ${t.detector_ms ?? '—'} ms · ${state.detailed_pose ? (state.pose_device === 'cuda' ? 'GPU' : 'CPU') + ' pose ' + (t.pose_ms ?? '—') + ' ms' : 'pose skipped'} · ReID ${t.reid_ms ?? '—'} ms`
-      : 'Awaiting first processed observation…';
+      ? `Average over recent frames. ${state.detailed_pose ? 'Body and hands run on the ' + (state.pose_device === 'cuda' ? 'GPU' : 'CPU') + '.' : 'Body and hands are off in this mode.'}`
+      : 'Waiting for the first frame…';
   }
 
-  // Update Latency Bars
-  if ($('bar-det')) $('bar-det').style.width = Math.min(100, ((t.detector_ms || 0) / 35) * 100) + '%';
-  if ($('bar-pose')) $('bar-pose').style.width = Math.min(100, ((t.pose_ms || 0) / 45) * 100) + '%';
-  if ($('bar-reid')) $('bar-reid').style.width = Math.min(100, ((t.reid_ms || 0) / 15) * 100) + '%';
+  // All three bars share one scale (50 ms = full) so they can be compared.
+  for (const [name, value] of [['det', t.detector_ms], ['pose', state.detailed_pose ? t.pose_ms : null], ['reid', t.reid_ms]]) {
+    $('ms-' + name).textContent = value == null ? '—' : value.toFixed(1) + ' ms';
+    $('bar-' + name).style.width = Math.min(100, (value || 0) * 2) + '%';
+  }
 
   if ($('kpi-frames')) $('kpi-frames').textContent = (state.processed || 0).toLocaleString();
   if ($('kpi-status-text')) $('kpi-status-text').textContent = state.status === 'running' ? 'Active' : (state.status === 'paused' ? 'Paused' : 'Idle');
 
   for (const [camera, view] of views) {
     const per = state.fps?.per_camera?.[camera];
-    view.clock.textContent = (per == null ? 'FPS stabilizing' : per.toFixed(1) + ' FPS') + ' · frame ' + (view.record?.frame.frame_index ?? '—');
+    view.clock.textContent = (per == null ? 'measuring speed' : per.toFixed(1) + ' FPS') + ' · frame ' + (view.record?.frame.frame_index ?? '—');
   }
 }
 
@@ -891,7 +915,7 @@ async function poll() {
     stateRevision = response.headers.get('X-Selfwatch-Revision') || '';
     const previous = state;
     state = await response.json();
-    if ($('connection')) $('connection').textContent = 'Local / Connected';
+    if ($('connection')) $('connection').textContent = 'Connected to this computer';
     refreshUploads(state.uploads || []);
 
     const active = activeStates.has(state.status);
@@ -917,12 +941,14 @@ async function poll() {
           if (performance.now() - lastRosterAt >= 250) {
             lastRosterAt = performance.now();
             renderMemory(state.latest);
+            if (state.custody) renderCustody(state.custody);
           }
-          $('frame-count').textContent = `${state.processed} processed observations`;
+          $('frame-count').textContent = `${state.processed} frames processed`;
         }
         if ($('timing')) $('timing').textContent = state.mode_note || '';
       }
       telemetry();
+      if (!active && state.custody) renderCustody(state.custody);
       if (!active && state.review_url && loadedRun !== state.run_id && loadingRun !== state.run_id) {
         loadingRun = state.run_id;
         try {
@@ -937,7 +963,7 @@ async function poll() {
     }
     updateControls();
   } catch (error) {
-    if ($('connection')) $('connection').textContent = 'Server Offline';
+    if ($('connection')) $('connection').textContent = 'Not connected';
     notify(error.message, true);
   } finally {
     polling = false;
@@ -1053,12 +1079,6 @@ async function init() {
         await poll();
       });
     }
-    // Inline handlers are blocked by the page's Content-Security-Policy.
-    const showSettings = open => { $('settings').open = open; if (open) $('settings').scrollIntoView({block: 'center'}); };
-    $('sidebar-action-btn').onclick = () => $('start').click();
-    $('settings-toggle').onclick = () => showSettings(!$('settings').open);
-    $('settings-open').onclick = () => showSettings(true);
-    $('export-review').onclick = () => $('full-review').click();
     $('storage').ontoggle = () => { if ($('storage').open) action(loadSessions); };
     $('storage-all').onclick = () => selectSessions(() => true);
     $('storage-old').onclick = () => selectSessions(s => Date.now() / 1000 - s.saved_at > 7 * 86400);
@@ -1113,7 +1133,7 @@ async function init() {
     };
     pollLoop();
   } catch (error) {
-    if ($('connection')) $('connection').textContent = 'Server Offline';
+    if ($('connection')) $('connection').textContent = 'Not connected';
     notify(error.message, true);
   }
 }

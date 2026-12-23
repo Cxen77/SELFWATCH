@@ -119,13 +119,17 @@ class VisitEngine:
         self.ledger, self.pruned_at = ledger, -math.inf
         self.now = -math.inf
 
-    def _log(self, kind, frame, track, item_id=None, register=None, at_s=None):
+    def _log(self, kind, frame, track, item_id=None, register=None, at_s=None, alternates=()):
         if self.ledger is None or track is None:
             return
         key = frame.camera_id, frame.stream_epoch, track["local_id"]
         self.ledger.assign(key, track["global_id"], frame.captured_at_s)
         at_s = frame.captured_at_s if at_s is None else at_s
-        self.ledger.add(LedgerEvent(f"{frame.observation_id}:{kind}:{item_id}", kind, at_s, key, item_id, register))
+        others = []
+        for other in alternates:
+            others.append((frame.camera_id, frame.stream_epoch, other["local_id"]))
+            self.ledger.assign(others[-1], other["global_id"], frame.captured_at_s)
+        self.ledger.add(LedgerEvent(f"{frame.observation_id}:{kind}:{item_id}", kind, at_s, key, item_id, register, tuple(others)))
 
     def revise_identity(self, old_global_id, new_global_id, timestamp_s, camera_id, reason="appearance_link"):
         """Migrate world entity and active custody ownership on ID revision."""
@@ -329,6 +333,14 @@ class VisitEngine:
             if record is not None and record.state in (CustodyState.SETTLED, CustodyState.UNRESOLVED):
                 continue  # that visit is closed for this item
             ev = CustodyEvidence(cam, now, "pose", confidence=0.9)
+            if gid is None:  # unclear who: the ledger keeps every candidate, nothing else is told
+                seen = [tracks[g] for g in event["candidates"] if g in tracks]
+                holder = self._holder_track(item_id)
+                if event["kind"] == "take" and len(seen) >= 2:
+                    self._log("take", frame, seen[0], item_id, alternates=seen[1:])
+                elif event["kind"] == "return" and holder is not None:
+                    self.ledger.add(LedgerEvent(f"{frame.observation_id}:return:{item_id}", "return", now, holder, item_id))
+                continue
             if event["kind"] == "return":
                 if self.custody.observe_return(item_id, ev) is not None:
                     self.journal.record_putback(gid, item_id, now, cam)
@@ -367,4 +379,7 @@ class VisitEngine:
             journal=self.journal.snapshot(),
             custody=self.custody.summary(),
             review_queue=[v.summary() for v in self.journal.get_visits_needing_review()],
+            holdings=[dict(item_id=h.item_id, person=h.person, candidates=list(h.candidates), state=h.state,
+                           since_s=h.since_s, register=h.register)
+                      for h in sorted(self.ledger.holdings.values(), key=lambda h: h.item_id)] if self.ledger is not None else [],
         )

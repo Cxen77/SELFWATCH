@@ -16,6 +16,7 @@ class InteractionPolicy:
     moved: float = .5           # displacement, in item sizes, that counts as moved
     still: float = .2           # drift, in item sizes, that still counts as resting
     min_keypoint: float = .3
+    max_candidates: int = 3     # more possible takers than this gives no event
 
     def __post_init__(self):
         if min(self.hold_s, self.gap_s, self.reach_forearms, self.moved, self.still) <= 0 or self.still >= self.moved:
@@ -56,7 +57,9 @@ class InteractionDetector:
 
     def rename(self, old, new):
         """Follow an identity correction."""
-        self.holder = {item: new if person == old else person for item, person in self.holder.items()}
+        swap = lambda who: new if who == old else who
+        self.holder = {item: tuple(sorted({swap(w) for w in person})) if isinstance(person, tuple) else swap(person)
+                       for item, person in self.holder.items()}
         for view in self.views.values():
             if old in view.contacts:
                 span = view.contacts.pop(old)
@@ -87,7 +90,8 @@ class InteractionDetector:
             if resting:
                 if holder is not None:
                     at_home = view.home is not None and math.hypot(x-view.home[0], y-view.home[1]) <= p.moved*view.home[2]
-                    events.append(dict(kind="return", person=holder, item_id=name, at_s=now, camera_id=camera,
+                    unsure = isinstance(holder, tuple)
+                    events.append(dict(kind="return", person=None if unsure else holder, candidates=holder if unsure else (), item_id=name, at_s=now, camera_id=camera,
                                        since_s=view.rest[2], at_home=at_home))
                     del self.holder[name]
                 view.home = x, y, size
@@ -95,10 +99,17 @@ class InteractionDetector:
             moved = view.home is not None and math.hypot(x-view.home[0], y-view.home[1]) > p.moved*view.home[2]
             if holder is None and not moved:
                 continue
-            held = [person for person, (first, last) in view.contacts.items() if last-first >= p.hold_s]
-            if len(view.contacts) != 1 or len(held) != 1 or held[0] == holder:
-                continue  # nobody, several people, or nothing new
-            events.append(dict(kind="take" if holder is None else "transfer", person=held[0], previous=holder,
-                               item_id=name, at_s=now, camera_id=camera, since_s=view.contacts[held[0]][0]))
-            self.holder[name] = held[0]
+            held = sorted(person for person, (first, last) in view.contacts.items() if last-first >= p.hold_s)
+            since = min((view.contacts[person][0] for person in held), default=now)
+            base = dict(item_id=name, at_s=now, camera_id=camera, since_s=since)
+            unsure = isinstance(holder, tuple)
+            if len(view.contacts) == 1 and len(held) == 1 and held[0] != holder:
+                # One clear holder. This also settles an earlier unclear take.
+                events.append(dict(base, kind="take" if holder is None or unsure else "transfer", person=held[0],
+                                   previous=None if unsure else holder, candidates=()))
+                self.holder[name] = held[0]
+            elif holder is None and len(held) == len(view.contacts) and 2 <= len(held) <= p.max_candidates:
+                # Several hands on it: record that one of them has it, without choosing.
+                events.append(dict(base, kind="take", person=None, previous=None, candidates=tuple(held)))
+                self.holder[name] = tuple(held)
         return events

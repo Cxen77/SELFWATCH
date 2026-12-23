@@ -88,8 +88,10 @@ def resolve(payload):
     observation,pose_times=future.result() if future else result
     timings.update(pose_times)
     if visit_engine is not None:
+        visit_started=time.perf_counter()
         timings["visit_snapshot"]=visit_engine.step(observation,tracks,identity_events=new_events,
             item_tracks=item_source(observation) if item_source else None,
             floor_positions=floor_source(observation,tracks) if floor_source else None)
+        timings["custody_ms"]=(time.perf_counter()-visit_started)*1000
     timings["processing_age_ms"]=(time.perf_counter()-started)*1000
     return observation,image,tracks,diagnostics,timings
