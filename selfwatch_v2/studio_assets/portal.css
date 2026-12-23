@@ -1344,3 +1344,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
     grid-template-columns: 1fr;
   }
 }
+
+/* Saved session storage */
+.storage-list { max-height: 260px; overflow-y: auto; }
+.settings-body .storage-row { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 2px; font-size: 12px; }
+.storage-row span:nth-of-type(1) { flex: 1; }
+.storage-row .hint { margin: 0; }
+.storage-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#storage-delete[data-armed="true"] { background: #b91c1c; border-color: #b91c1c; color: #fff; }

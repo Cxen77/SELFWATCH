@@ -5,17 +5,31 @@ downloads out. Reports processed FPS, capture-to-result age, dropped frames and
 how often a viewer would see a new picture. Start the portal first.
 """
 import argparse
+import http.client
 import json
 from pathlib import Path
 import threading
 import time
-import urllib.request
+from urllib.parse import urlsplit
+
+
+LOCAL = threading.local()
 
 
 def call(base, path, body=None, headers=None):
-    request = urllib.request.Request(base+path, data=body, headers=headers or {}, method="POST" if body is not None else "GET")
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.status, response.read(), response.headers
+    """One reused connection per thread, as a browser does."""
+    if getattr(LOCAL, "connection", None) is None:
+        LOCAL.connection = http.client.HTTPConnection(urlsplit(base).netloc, timeout=30)
+    try:
+        LOCAL.connection.request("POST" if body is not None else "GET", path, body, headers or {})
+        response = LOCAL.connection.getresponse()
+        payload = response.read()
+    except (OSError, http.client.HTTPException) as error:
+        LOCAL.connection.close()
+        raise OSError(f"{path}: {error!r}") from error
+    if response.status >= 400:
+        raise OSError(f"{path}: HTTP {response.status} {payload[:200]!r}")
+    return response.status, payload, response.headers
 
 
 def main():
@@ -24,6 +38,7 @@ def main():
     parser.add_argument("--cameras", type=int, default=1, choices=(1, 2, 3))
     parser.add_argument("--rate", type=float, default=15, help="Frames per second sent by each camera")
     parser.add_argument("--seconds", type=float, default=12)
+    parser.add_argument("--retain", type=int, default=10, help="Rolling window in minutes; 0 uses the frame limit")
     parser.add_argument("--mode", choices=("fast", "balanced", "detailed"), default="fast")
     args = parser.parse_args()
     import cv2
@@ -36,7 +51,7 @@ def main():
         image = cv2.resize(cv2.imread(str(folder/f"{i:06d}.jpg")), (1280, 720))
         frames.append(cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes())
     names = [f"cam{i+1}" for i in range(args.cameras)]
-    spec = dict(kind="browser", cameras=names, max_frames=3000, performance=args.mode, pose=args.mode != "fast")
+    spec = dict(kind="browser", cameras=names, max_frames=3000, retain_minutes=args.retain, performance=args.mode, pose=args.mode != "fast")
     run = json.loads(call(base, "/api/start", json.dumps(spec).encode(), headers)[1])["run_id"]
     stop = threading.Event()
 

@@ -28,6 +28,7 @@ from urllib.parse import parse_qs,unquote,urlsplit
 from types import SimpleNamespace
 
 from .contracts import FrameRef
+from .sessions import RETAIN_MINUTES,Recording,clear_sessions,list_sessions,low_disk
 
 
 ACTIVE=('loading','running','paused','stopping')
@@ -135,7 +136,7 @@ class Studio:
             stages={key:round(sum(r.get(key,0.) for r in j['recent_timings'])/len(j['recent_timings']),1)
                     for key in ('detector_ms','pose_ms','reid_ms','cognitive_engine_ms','association_ms','persistence_ms','publish_ms') } if j['recent_timings'] else {}
             return dict(status=j['status'],run_id=j['id'],kind=j['kind'],processed=j['processed'],
-                limit=j['limit'],cameras=j['cameras'],latest=dict(j['latest']),error=j.get('error'),
+                limit=j['limit'],retain_minutes=j['retain_minutes'],notice=j['notice'],cameras=j['cameras'],latest=dict(j['latest']),error=j.get('error'),
                 elapsed_s=round(time.monotonic()-j['started'],1),uploads=list(self.uploads.values()),
                 dropped_live_frames=j['mailbox'].dropped if j.get('mailbox') else j.get('native_dropped',0),
                 review_url=f'/runs/{j["id"]}/' if j.get('saved_frames',0) else None,
@@ -165,6 +166,10 @@ class Studio:
             raise ValueError('Choose a source and a frame limit between 1 and 3000')
         mode=spec.get('rotation','off')
         if mode not in ('off','weak','memory','always'):raise ValueError('Invalid person-recovery mode')
+        retain=spec.get('retain_minutes',0)
+        if type(retain) is not int or retain not in RETAIN_MINUTES:raise ValueError('Invalid recording window')
+        if retain and kind not in ('browser','local'):raise ValueError('A rolling window is for live cameras only')
+        if retain:limit=None
         performance=spec.get('performance','fast')
         if performance not in ('detailed','balanced','fast'):raise ValueError('Invalid performance mode')
         with self.lock:
@@ -199,7 +204,7 @@ class Studio:
                     raise ValueError('Choose one to three distinct browser cameras')
                 labels={c:c for c in cameras};note='Server receipt time; no hardware camera clock, metric depth or calibrated synchronization'
             output=self.root/'runs'/run_id;output.mkdir();(output/'images').mkdir()
-            job=dict(id=run_id,kind=kind,limit=limit,cameras=cameras,labels=labels,sources=sources,
+            job=dict(id=run_id,kind=kind,limit=limit,retain_minutes=retain,notice=None,cameras=cameras,labels=labels,sources=sources,
                 status='loading',processed=0,latest={},started=time.monotonic(),output=output,
                 stop=threading.Event(),pause=threading.Event(),controls=[],pose=bool(spec.get('pose',True)),rotation=mode,timing_note=note,
                 performance=performance,output_ticks=deque(maxlen=600),recent_timings=deque(maxlen=30),
@@ -237,6 +242,20 @@ class Studio:
             job['status']='paused' if paused else 'running'
             job['controls'].append(dict(action=job['status'],received_at_s=time.time(),processed=job['processed']))
             return dict(status=job['status'])
+
+    def _active_session(self):
+        return self.job['id'] if self.job and self.job['status'] in ACTIVE else None
+
+    def sessions(self):
+        with self.lock:active=self._active_session()
+        return dict(sessions=list_sessions(self.root,active))
+
+    def clear(self,identifiers):
+        with self.lock:active=self._active_session()
+        result=clear_sessions(self.root,identifiers,active)
+        with self.lock:
+            if self.job and self.job['id'] in result['deleted']:self.job['saved_frames']=0
+        return result
 
     def find_cameras(self):
         with self.lock:
@@ -387,7 +406,7 @@ class Studio:
                     factor=1280/max(h,w);image=cv2.resize(image,(round(w*factor),round(h*factor)))
                     frame=replace(frame,width=image.shape[1],height=image.shape[0])
                 yield frame,image
-        run_config=dict(kind=job['kind'],cameras=job['cameras'],labels=job['labels'],max_frames=job['limit'],
+        run_config=dict(kind=job['kind'],cameras=job['cameras'],labels=job['labels'],max_frames=job['limit'],retain_minutes=job['retain_minutes'],
             detector=detector.provenance,pose=pose.provenance,reid=appearance.provenance,
             timing_note=job['timing_note'],max_source_side=1280,live_capture_policy='latest frame per view',
             replay_policy='no observation dropping',cpu_gpu_overlap=self.pose_device=='cpu',retail_alerts=False,
@@ -396,48 +415,61 @@ class Studio:
             model_warmup='Synthetic detector shapes and three pose crops; excluded from stored observations and timed processing',
             uploaded_sources=[dict(camera_id=s.camera_id,path=str(s.path),fps=s.fps,offset_s=s.offset_s) for s in job['sources']])
         (job['output']/'run.json').write_text(json.dumps(run_config,indent=2),encoding='utf-8')
-        records=[];iterator=None;start=time.perf_counter()
+        recording=None;links=seen_events=0;failure=None;iterator=None;start=time.perf_counter()
         with self.lock:job['status']='paused' if job['pause'].is_set() else 'running'
         try:
             with ObservationStore(job['output']/'observations.sqlite') as store:
+                recording=Recording(job['output'],store,job['retain_minutes']*60 or None)
                 iterator=process(stream(),detector,pose,trackers,appearance,identity,parallel=self.pose_device=='cpu')
                 for observation,image,tracks,diagnostics,timings in iterator:
                     persistence_started=time.perf_counter()
-                    store.append(observation);filename=f'images/{len(records):06d}.jpg'
+                    store.append(observation);filename=recording.next_image()
                     if not cv2.imwrite(str(job['output']/filename),image,[cv2.IMWRITE_JPEG_QUALITY,85]):raise RuntimeError('Cannot save run image')
                     record=dict(observation.to_dict(),image=filename,tracks=tracks,appearance_diagnostics=diagnostics,
                         observation_id=observation.frame.observation_id,identity_memory=timings.pop('identity_memory',[]),
                         identity_audit=timings.pop('identity_audit',{}),perception_diagnostics=timings.pop('perception_diagnostics',None),timings=timings)
-                    records.append(record)
+                    recording.append(record)
+                    links+=sum(e.get('association_kind')=='cross_camera' for e in identity.events[seen_events:])
+                    seen_events=len(identity.events)
+                    if job['retain_minutes']:
+                        # Histories only feed the saved summary; bound them for all-day sessions.
+                        del identity.lifecycle_events[:-2000];del identity.events[:-2000];seen_events=len(identity.events)
+                        if recording.count%100==1 and low_disk(job['output']):
+                            job['notice']='Stopped because less than 2 GB of disk space is left. Clear old sessions to continue.'
+                            job['stop'].set()
                     timings['persistence_ms']=(time.perf_counter()-persistence_started)*1000
                     # The live UI needs current evidence, not the full saved
                     # audit/diagnostics on every polling request. Durable
                     # records retain the complete research payload.
                     latest={key:record[key] for key in ('frame','instances','tracks','identity_memory')}
-                    latest.update(image_url=f'/runs/{job["id"]}/{filename}',revision=len(records))
+                    latest.update(image_url=f'/runs/{job["id"]}/{filename}',revision=recording.count)
                     publish_started=time.perf_counter()
                     with self.lock:
-                        job['latest'][observation.frame.camera_id]=latest;job['processed']=len(records)
-                        job['links']=sum(e.get('association_kind')=='cross_camera' for e in identity.events)
+                        job['latest'][observation.frame.camera_id]=latest;job['processed']=recording.count
+                        job['links']=links
                         job['output_ticks'].append((observation.frame.camera_id,time.perf_counter()))
                         timings['publish_ms']=(time.perf_counter()-publish_started)*1000
                         job['recent_timings'].append(dict(timings))
                         if job['kind'] in ('browser','local'):job['frame_age_ms']=round((time.perf_counter()-observation.frame.captured_at_s)*1000,1)
+        except Exception as exc:failure=exc  # still save the review of everything already recorded
         finally:
             if iterator:iterator.close()
             if hasattr(raw,'close'):raw.close()
             for tracker in trackers.values():tracker.close()
-        if records:
+        saved=len(recording.frames) if recording else 0
+        if saved:
             data=dict(schema_version=1,name='SELFWATCH camera workspace',run_id=job['id'],sample=job['id'],
-                cameras=job['cameras'],frames=records,pose=pose.provenance,identity=identity.snapshot(),variants={},
+                cameras=job['cameras'],frames=[],pose=pose.provenance,identity=identity.snapshot(),variants={},
                 tracker_engine=self.tracker,timeline_semantics=job['timing_note'],
                 identity_semantics='Experimental visual associations; no identity accuracy claim')
-            (job['output']/'data.json').write_text(json.dumps(data,allow_nan=False),encoding='utf-8');write_review_assets(job['output'])
-            (job['output']/'summary.json').write_text(json.dumps(dict(frames=len(records),wall_seconds=time.perf_counter()-start,
+            recording.write_review(data);write_review_assets(job['output'])
+            (job['output']/'summary.json').write_text(json.dumps(dict(frames=recording.count,saved_frames=saved,retain_minutes=job['retain_minutes'],notice=job['notice'],wall_seconds=time.perf_counter()-start,
                 accuracy='Not measured',cross_camera_links=job.get('links',0),retail_alerts=False),indent=2),encoding='utf-8')
             (job['output']/'controls.json').write_text(json.dumps(job['controls'],indent=2),encoding='utf-8')
         with self.lock:
-            job['saved_frames']=len(records);job['status']='stopped' if job['stop'].is_set() else 'completed'
+            job['saved_frames']=saved
+            if failure is None:job['status']='stopped' if job['stop'].is_set() else 'completed'
+        if failure is not None:raise failure
 
 
 class Server(ThreadingHTTPServer):
@@ -466,12 +498,17 @@ class RedirectHandler(BaseHTTPRequestHandler):
 
 class Handler(BaseHTTPRequestHandler):
     server_version='SELFWATCH/2'
+    # Live pages make ~100 requests/s. One connection each would exhaust Windows'
+    # ephemeral ports in an all-day session, so successful responses keep the socket.
+    protocol_version='HTTP/1.1';timeout=30;disable_nagle_algorithm=True
     def _headers(self,status,mime,length,extra=None):
         self.send_response(status);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(length))
         self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Content-Security-Policy',"default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
         for name,value in (extra or {}).items():self.send_header(name,value)
-        self.send_header('Connection','close');self.end_headers();self.close_connection=True
+        if status>=400:  # the request body may be unread, so this socket cannot be reused
+            self.send_header('Connection','close');self.close_connection=True
+        self.end_headers()
 
     def _json(self,value,status=200):
         payload=json.dumps(value,allow_nan=False).encode();self._headers(status,'application/json; charset=utf-8',len(payload));self.wfile.write(payload)
@@ -507,6 +544,7 @@ class Handler(BaseHTTPRequestHandler):
                 status,payload,revision=studio.state_response(since)
                 self._headers(status,'application/json; charset=utf-8',len(payload),{'X-Selfwatch-Revision':revision})
                 self.wfile.write(payload);return
+            if route=='/api/sessions':return self._json(studio.sessions())
             if route=='/project-status.json':
                 from .project_status import read_status
                 return self._json(read_status(studio.root/'docs/PROJECT_LOG.md'))
@@ -546,6 +584,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path=='/api/pause':return self._json(studio.pause(json.loads(self._read(16384))['paused']))
             if url.path=='/api/cameras':self._read(16384);return self._json(studio.find_cameras())
             if url.path=='/api/stop':self._read(16384);return self._json(studio.stop())
+            if url.path=='/api/sessions/clear':return self._json(studio.clear(json.loads(self._read(65536))['ids']))
             self._json(dict(error='Route not found'),404)
         except PermissionError as exc:self._json(dict(error=str(exc)),403)
         except RuntimeError as exc:self._json(dict(error=str(exc)),409)

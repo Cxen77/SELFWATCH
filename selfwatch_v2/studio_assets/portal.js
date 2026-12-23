@@ -374,6 +374,7 @@ async function startRun(override) {
     const spec = {
       kind,
       max_frames: Number($('limit').value),
+      retain_minutes: ['browser', 'local'].includes(kind) ? Number($('retain').value) : 0,
       performance: $('performance').value,
       pose: $('pose').checked,
       rotation: $('rotation').value,
@@ -767,7 +768,9 @@ function updateTransport() {
       : 'Recorded playback';
   }
   if (analysing && $('time')) {
-    $('time').textContent = `${state.processed || 0} / ${state.limit || '—'} frames`;
+    $('time').textContent = state.retain_minutes
+      ? `${state.processed || 0} frames · keeping the last ${state.retain_minutes} min`
+      : `${state.processed || 0} / ${state.limit || '—'} frames`;
   }
 }
 
@@ -806,7 +809,7 @@ async function loadRecording(base, title, isDemo = false) {
   $('run-state').dataset.state = 'recorded';
   if ($('kpi-status-text')) $('kpi-status-text').textContent = 'Recorded';
   if ($('kpi-frames')) $('kpi-frames').textContent = data.frames.length.toLocaleString();
-  if ($('kpi-identities')) $('kpi-identities').textContent = '2';
+  if ($('kpi-identities')) $('kpi-identities').textContent = new Set(data.frames.flatMap(f => (f.tracks || []).map(t => t.global_id)).filter(id => id != null)).size;
 
   if ($('full-review')) {
     $('full-review').href = absolute.href;
@@ -929,7 +932,7 @@ async function poll() {
           loadingRun = null;
         }
       }
-      if (state.error) notify(state.error, true);
+      if (state.error || (state.notice && !active)) notify(state.error || state.notice, true);
       if (activeStates.has(previous.status) && !active) releaseBrowserCameras();
     }
     updateControls();
@@ -947,6 +950,76 @@ async function action(fn) {
   } catch (error) {
     notify(error.name === 'NotAllowedError' ? 'Browser camera access was denied.' : error.message, true);
   }
+}
+
+// ── Saved session storage ──
+let sessions = [], chosenSessions = new Set(), deleteArmed = false;
+const megabytes = bytes => bytes >= 1024 ** 3 ? (bytes / 1024 ** 3).toFixed(1) + ' GB' : Math.max(.1, bytes / 1024 ** 2).toFixed(bytes < 10 * 1024 ** 2 ? 1 : 0) + ' MB';
+
+function renderSessions() {
+  const total = sessions.reduce((sum, s) => sum + s.bytes, 0);
+  const locked = sessions.filter(s => s.locked).length;
+  $('storage-summary').textContent = sessions.length
+    ? `${sessions.length} saved session${sessions.length === 1 ? '' : 's'} use ${megabytes(total)}. ${locked} locked because ${locked === 1 ? 'it is' : 'they are'} in use or cited in your research files.`
+    : 'No saved sessions.';
+  $('storage-list').replaceChildren(...sessions.map(session => {
+    const row = document.createElement('label');
+    row.className = 'storage-row';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.disabled = Boolean(session.locked);
+    box.checked = chosenSessions.has(session.id);
+    box.onchange = () => {
+      if (box.checked) chosenSessions.add(session.id);
+      else chosenSessions.delete(session.id);
+      armDelete(false);
+    };
+    const name = document.createElement('span');
+    name.textContent = new Date(session.saved_at * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+    name.title = session.id;
+    const size = document.createElement('span');
+    size.className = 'hint';
+    size.textContent = (session.locked ? session.locked + ' · ' : '') + megabytes(session.bytes);
+    row.append(box, name, size);
+    return row;
+  }));
+  armDelete(false);
+}
+
+function armDelete(armed) {
+  const picked = sessions.filter(s => chosenSessions.has(s.id));
+  const text = `${picked.length} session${picked.length === 1 ? '' : 's'} (${megabytes(picked.reduce((sum, s) => sum + s.bytes, 0))})`;
+  deleteArmed = armed && picked.length > 0;
+  $('storage-delete').disabled = !picked.length;
+  $('storage-delete').dataset.armed = String(deleteArmed);
+  $('storage-delete').textContent = !picked.length ? 'Delete selected'
+    : deleteArmed ? `Permanently delete ${text}? Click again` : `Delete ${text}`;
+}
+
+async function loadSessions() {
+  const response = await fetch('/api/sessions', {cache: 'no-store'});
+  if (!response.ok) throw Error('Cannot read saved sessions');
+  sessions = (await response.json()).sessions;
+  chosenSessions = new Set(sessions.filter(s => !s.locked && chosenSessions.has(s.id)).map(s => s.id));
+  renderSessions();
+}
+
+function selectSessions(test) {
+  chosenSessions = new Set(sessions.filter(s => !s.locked && test(s)).map(s => s.id));
+  renderSessions();
+}
+
+async function deleteSessions() {
+  if (!deleteArmed) return armDelete(true);
+  const ids = [...chosenSessions];
+  armDelete(false);
+  $('storage-delete').disabled = true;
+  const result = await api('/api/sessions/clear', {ids});
+  chosenSessions.clear();
+  await loadSessions();
+  if (result.deleted.includes(loadedRun) && !activeStates.has(state.status)) await openDemo();
+  notify(`Deleted ${result.deleted.length} session${result.deleted.length === 1 ? '' : 's'}, freed ${megabytes(result.freed_bytes)}.`
+    + (result.failed.length ? ` ${result.failed.length} could not be deleted because a file is open.` : ''), result.failed.length > 0);
 }
 
 async function init() {
@@ -980,6 +1053,17 @@ async function init() {
         await poll();
       });
     }
+    // Inline handlers are blocked by the page's Content-Security-Policy.
+    const showSettings = open => { $('settings').open = open; if (open) $('settings').scrollIntoView({block: 'center'}); };
+    $('sidebar-action-btn').onclick = () => $('start').click();
+    $('settings-toggle').onclick = () => showSettings(!$('settings').open);
+    $('settings-open').onclick = () => showSettings(true);
+    $('export-review').onclick = () => $('full-review').click();
+    $('storage').ontoggle = () => { if ($('storage').open) action(loadSessions); };
+    $('storage-all').onclick = () => selectSessions(() => true);
+    $('storage-old').onclick = () => selectSessions(s => Date.now() / 1000 - s.saved_at > 7 * 86400);
+    $('storage-none').onclick = () => selectSessions(() => false);
+    $('storage-delete').onclick = () => action(deleteSessions);
     if ($('play')) $('play').onclick = () => action(togglePlay);
     if ($('previous')) $('previous').onclick = () => step(-1);
     if ($('next')) $('next').onclick = () => step(1);

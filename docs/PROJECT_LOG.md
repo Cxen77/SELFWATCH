@@ -1514,7 +1514,7 @@ identity tile no longer shows a placeholder "2" when nobody is tracked.
 The first three columns come from a client making the page's HTTP calls. The page
 itself drew 13.1 and 13.4 new frames per second for two 15 FPS cameras. These
 tests post MOT17 images over loopback; physical camera capture was not tested.
-Live sessions still end at the frame limit (600 by default, 3,000 at most).
+At this point live sessions still ended at the frame limit; E33 changes that.
 
 Evidence: `runs/motion-dev2-c25-s1`, `-s3`, `runs/motion-dev2-c10-s1`, `-s3`,
 `runs/motion-policy-v1.json`, `runs/motion-eval-s1`, `-s3`, `runs/live-profile-v1`,
@@ -1526,4 +1526,42 @@ from the frozen policy file.
 python -m selfwatch_v2.mot_continuity replay --sequence MOT17-02-FRCNN --stride 3 --cache runs/mot17-continuity-cache-dev-v1 --output runs/motion-dev-repeat --cases motion motion_full motion_birth40
 python -m scripts.profile_live_tracking --output runs/live-profile-repeat
 python -m scripts.check_live_feed --port 8766 --cameras 3 --rate 15
+```
+
+### E33: Continuous live recording and session clearing, 24 December 2026
+
+Goal: let live cameras run until stopped without filling memory or disk.
+
+- Live sessions keep the last 5, 10 (default) or 30 minutes. Older JPEGs and
+  SQLite rows are deleted while running. Records are compressed in memory, at
+  2.2 KB per frame with 7.8 tracks each. The frame-limit mode remains and keeps
+  full diagnostics.
+- The review is now saved after a processing error. A session stops when less
+  than 2 GB of disk is free.
+- The portal lists saved sessions and deletes chosen ones after a second click.
+  The running session and sessions cited in documents or `runs/*.json` are locked.
+- Successful HTTP responses reuse connections. Each request previously opened a
+  new one. Four sidebar and top-bar buttons blocked by the page's own security
+  policy work again.
+
+| Check | Result |
+|---|---|
+| Three simulated 15 FPS cameras, one-minute test window, 125 s | pictures peaked at 1,823 and fell to 874; database stopped at 11.5 MB; review spans 60.0 s with no missing pictures |
+| Rolling-window cost, 10 s window full, saved real records | 0.54 ms mean, 0.80 ms p95 per frame |
+| 12 s runs, alternating frame-limit / rolling | 41.0, 40.6 / 41.9, 41.8 FPS |
+
+**Not established.** The 125 s run fell from 43 to about 15 FPS. The fall began
+before pruning started. Later the frame-limit mode was equally slow and an
+unrelated program held the GPU at 88-96%, so contention is the likely cause, but
+sustained speed with a full window still needs a run on an idle computer. Some
+runs failed with connection timeouts; whether connection reuse cures them is not
+confirmed. One run ended when the portal crashed inside OpenCV (`cv2.pyd`, access
+violation, 00:30:35) while the computer was short of memory. It is the only such
+crash in seven days of Windows logs and its cause is unknown. A crash loses the
+review file, although pictures and database rows remain on disk.
+
+Evidence: `runs/live-soak-v1.json`, `runs/live-soak-v2.json`.
+
+```powershell
+python -m scripts.check_live_soak --seconds 125 --output runs/live-soak-repeat.json
 ```

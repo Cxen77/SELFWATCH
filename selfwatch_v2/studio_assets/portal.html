@@ -28,11 +28,11 @@
 
     <!-- Quick Action Button -->
     <div class="sidebar-action-row">
-      <button id="sidebar-action-btn" class="sidebar-primary-btn" onclick="document.getElementById('start').click()">
+      <button id="sidebar-action-btn" class="sidebar-primary-btn">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"/></svg>
         <span>Run Pipeline</span>
       </button>
-      <button class="sidebar-search-btn" title="Toggle settings" onclick="const s = document.getElementById('settings'); s.open = !s.open;">
+      <button id="settings-toggle" class="sidebar-search-btn" title="Toggle settings">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
       </button>
     </div>
@@ -88,7 +88,7 @@
         <span class="status-pulse-dot"></span>
         <span id="connection">Local / Connected</span>
       </div>
-      <button class="sidebar-help-btn" onclick="document.getElementById('settings').open = true;">System Settings</button>
+      <button id="settings-open" class="sidebar-help-btn">System Settings</button>
     </div>
   </aside>
 
@@ -108,7 +108,7 @@
 
       <div class="topbar-right">
         <span id="source-count" class="topbar-source-hint">2 camera views open</span>
-        <button class="topbar-icon-btn" title="Export review" onclick="document.getElementById('full-review').click()">
+        <button id="export-review" class="topbar-icon-btn" title="Export review">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
         </button>
         <button class="topbar-icon-btn" title="Activity alerts">
@@ -275,6 +275,13 @@
                 <select id="device" class="form-select full"><option value="0">Camera 0 / built-in</option></select>
                 <button id="add-camera" class="btn-secondary full">Add selected camera</button>
                 <div id="camera-sources" class="source-list"></div>
+                <label for="retain">Live recording</label>
+                <select id="retain" class="form-select full">
+                  <option value="5">Run until stopped, keep last 5 minutes</option>
+                  <option value="10" selected>Run until stopped, keep last 10 minutes</option>
+                  <option value="30">Run until stopped, keep last 30 minutes</option>
+                  <option value="0">Stop at the frame limit, keep everything</option>
+                </select>
                 <p id="camera-status" class="hint">Use Detect to check available devices.</p>
 
                 <details class="browser-settings-collapsible">
@@ -340,6 +347,20 @@
                     <option value="15" selected>15 frames/s</option>
                     <option value="30">30 frames/s</option>
                   </select>
+                </div>
+              </details>
+
+              <details id="storage" class="settings-collapsible">
+                <summary>Saved sessions and storage</summary>
+                <div class="settings-body">
+                  <p id="storage-summary" class="hint" aria-live="polite">Open to check storage.</p>
+                  <div id="storage-list" class="storage-list"></div>
+                  <div class="storage-actions">
+                    <button id="storage-all" class="btn-secondary-sm" type="button">Select all unlocked</button>
+                    <button id="storage-old" class="btn-secondary-sm" type="button">Select older than 7 days</button>
+                    <button id="storage-none" class="btn-secondary-sm" type="button">Clear selection</button>
+                  </div>
+                  <button id="storage-delete" class="btn-secondary full" type="button" disabled>Delete selected</button>
                 </div>
               </details>
             </div>

@@ -55,6 +55,26 @@ work can finish. **Resume analysis** continues with fresh live evidence.
 **Stop analysis** releases capture and saves a replay. Model allocations remain
 cached for subsequent sessions. Manual pause/resume is retained in controls.json.
 
+## Continuous live recording
+
+Live cameras run until you press Stop. **Live recording** in the Cameras panel
+sets how much is kept: the last 5, 10 (default) or 30 minutes. Older pictures and
+database rows are deleted while the session runs, so memory and disk use level
+off. The last choice instead stops at the frame limit and keeps everything.
+
+Continuous sessions save what playback needs: boxes, IDs, short trails, masks and
+landmarks when enabled. They do not keep identity-audit diagnostics; use the
+frame limit for research evidence. A session stops itself and saves when less
+than 2 GB of disk space is left. If analysis fails, the recorded part is saved.
+
+## Clearing old sessions
+
+Open **Saved sessions and storage** in the source panel. It lists each session's
+date and size. Tick sessions, or use **Select older than 7 days**, then press
+Delete twice. Deletion is permanent. The running session and sessions named in
+the project's documents or top-level `runs/*.json` results are locked. Uploaded
+videos and other research folders are never listed or deleted.
+
 ## Layout, FPS and verification
 
 Source modes are separate; advanced fields scroll inside the source panel.

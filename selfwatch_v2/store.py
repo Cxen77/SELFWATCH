@@ -32,6 +32,11 @@ class ObservationStore:
                 (key, observation.frame.captured_at_s, observation.frame.camera_id, payload))
         return True
 
+    def prune(self, before_s):
+        """Drop observations captured before a rolling recording's window."""
+        with self.connection:
+            return self.connection.execute("DELETE FROM observations WHERE captured_at < ?", (before_s,)).rowcount
+
     def records(self):
         for (payload,) in self.connection.execute(
                 "SELECT payload FROM observations ORDER BY captured_at, camera_id, observation_id"):
